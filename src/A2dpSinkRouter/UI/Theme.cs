@@ -98,7 +98,7 @@ internal sealed class AppButton : Button
         AutoSize = true; Cursor = Cursors.Hand; Height = 38;
         Margin = new(0, 0, 8, 4);
     }
-    public override Size GetPreferredSize(Size proposedSize) => new(TextRenderer.MeasureText(Text, Font).Width + 30, (int)(38 * DeviceDpi / 96f));
+    public override Size GetPreferredSize(Size proposedSize) => new(TextRenderer.MeasureText(Text, Font).Width + (int)(30 * DeviceDpi / 96f), Math.Max(Font.Height + (int)(14 * DeviceDpi / 96f), (int)(38 * DeviceDpi / 96f)));
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { _hover = _pressed = false; Invalidate(); base.OnMouseLeave(e); }
     protected override void OnMouseDown(MouseEventArgs e) { _pressed = true; Invalidate(); base.OnMouseDown(e); }
@@ -124,19 +124,19 @@ internal sealed class AppButton : Button
         {
             ControlPaint.DrawFocusRectangle(e.Graphics, new Rectangle(3, 3, Width - 6, Height - 6), ink, fill);
         }
-        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
     }
 }
 
 internal sealed class SurfaceCard : Panel
 {
-    public TableLayoutPanel Content { get; } = new BufferedTableLayoutPanel { ColumnCount = 1, AutoSize = true, Dock = DockStyle.Top, Padding = new(8, 12, 8, 12), Margin = Padding.Empty, BackColor = Theme.Surface };
+    public TableLayoutPanel Content { get; } = new BufferedTableLayoutPanel { ColumnCount = 1, AutoSize = true, Dock = DockStyle.Top, Padding = new(8, 8, 8, 8), Margin = Padding.Empty, BackColor = Theme.Surface };
     private int _measuredWidth = -1, _measuredHeight;
     private Label[]? _wrappedLabels;
     public int MeasureCount { get; private set; }
     public SurfaceCard()
     {
-        DoubleBuffered = true; ResizeRedraw = true; BackColor = Theme.Background; Padding = new(0, 12, 0, 8);
+        DoubleBuffered = true; ResizeRedraw = true; BackColor = Theme.Background; Padding = new(0, 8, 0, 4);
         Content.ColumnStyles.Add(new(SizeType.Percent, 100)); Controls.Add(Content);
     }
     public int MeasureHeight(int width)

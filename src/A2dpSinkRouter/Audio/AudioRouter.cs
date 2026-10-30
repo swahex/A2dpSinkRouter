@@ -9,12 +9,15 @@ internal sealed class AudioRouter : IDisposable
     private readonly ManualResetEvent _stop = new(false);
     private Thread? _thread;
     private volatile bool _running;
+    public bool Running => _running;
     private string _description = "路由已停止";
     private string? _error;
     private float _gain = 1;
     private bool _muted;
     private double _queueMs, _driftPpm;
     private float _peak;
+    private readonly PeakAccumulator _meterPeak = new();
+    public float ReadMeterPeak() => _running ? _meterPeak.ReadAndReset() : 0;
     private long _captured, _rendered, _underruns, _dropped, _discontinuities;
     private long _capturePackets, _inputSignalFrames, _sourceFramesRead, _outputSignalFrames;
     private float _outputPeak;
@@ -35,6 +38,7 @@ internal sealed class AudioRouter : IDisposable
         _capturePackets = _inputSignalFrames = _sourceFramesRead = _outputSignalFrames = 0;
         _outputPeak = 0; _primed = false;
         _queueMs = _driftPpm = 0; _peak = 0;
+        _meterPeak.ReadAndReset();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _thread = new Thread(() => Run(options, started)) { IsBackground = true, Name = "A2DP WASAPI router" };
         _thread.SetApartmentState(ApartmentState.MTA);
@@ -112,6 +116,7 @@ internal sealed class AudioRouter : IDisposable
                             if (level > 0.000001f) signalFrames++;
                         }
                         Volatile.Write(ref _peak, peak);
+                        _meterPeak.Add(peak);
                         Interlocked.Add(ref _captured, frames);
                         Interlocked.Increment(ref _capturePackets);
                         Interlocked.Add(ref _inputSignalFrames, signalFrames);

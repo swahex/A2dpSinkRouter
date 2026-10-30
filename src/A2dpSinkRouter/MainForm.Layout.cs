@@ -27,8 +27,8 @@ internal sealed partial class MainForm
     private readonly Panel _header = new BufferedPanel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Margin = Padding.Empty };
     private readonly Panel _footer = new BufferedPanel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Margin = Padding.Empty };
     private readonly Panel _body = new BufferedPanel { Dock = DockStyle.Fill, Margin = Padding.Empty };
-    private readonly Panel _viewport = new BufferedPanel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Background };
-    private readonly Panel _logsPage = new() { Dock = DockStyle.Fill, BackColor = Theme.Background, Padding = new(24) };
+    private readonly ScrollViewport _viewport = new() { Dock = DockStyle.Fill, BackColor = Theme.Background };
+    private readonly Panel _logsPage = new() { Dock = DockStyle.Fill, BackColor = Theme.Background, Padding = new(24, 16, 24, 16) };
     private readonly AppButton _routeTab = new();
     private readonly AppButton _logsTab = new();
     private readonly StatusBadge _badge = new();
@@ -54,7 +54,7 @@ internal sealed partial class MainForm
         _shell.RowStyles.Add(new(SizeType.Absolute, S(30)));
         _shell.RowStyles.Add(new(SizeType.Absolute, S(100)));
         _shell.RowStyles.Add(new(SizeType.Percent, 100));
-        _shell.RowStyles.Add(new(SizeType.Absolute, S(78)));
+        _shell.RowStyles.Add(new(SizeType.Absolute, S(64)));
         _shell.Controls.Add(_topBar, 0, 0); _shell.Controls.Add(_header, 0, 1); _shell.Controls.Add(_body, 0, 2); _shell.Controls.Add(_footer, 0, 3);
         Controls.Add(_shell);
         BuildTopBar();
@@ -68,6 +68,11 @@ internal sealed partial class MainForm
         _routeTab.Click += (_, _) => SetPage(false); _logsTab.Click += (_, _) => SetPage(true);
         _body.Controls.Add(_viewport); _body.Controls.Add(_logsPage);
         BuildCards(); BuildLogPage();
+        foreach (var combo in new[] { _phones, _inputs, _outputs })
+        {
+            combo.SelectedIndexChanged += (_, _) => _tips.SetToolTip(combo, DisplayItem(combo.SelectedItem));
+            combo.MouseEnter += (_, _) => _tips.SetToolTip(combo, DisplayItem(combo.SelectedItem));
+        }
         _start.Tag = new LocalizedText("开始路由", "Start routing");
         _stop.Tag = new LocalizedText("停止路由", "Stop");
         ((AppButton)_start).Tone = ButtonTone.Primary;
@@ -130,17 +135,16 @@ internal sealed partial class MainForm
 
     private void BuildCards()
     {
-        var phone = CreateCard("01  蓝牙音源", "01  Bluetooth source", "在 Windows 配对手机后，在这里连接。", "Pair your phone in Windows, then connect it here.");
+        var phone = CreateCard("蓝牙音源", "Bluetooth source", "在 Windows 配对手机后，在这里连接。", "Pair your phone in Windows, then connect it here.");
         AddField(phone, "手机", "Phone", _phones);
         Localize(_connect, "连接 / 重连", "Connect / reconnect"); Localize(_disconnect, "断开", "Disconnect");
         Add(phone, MakeFlow(_connect, _disconnect));
         _connectionState.ForeColor = Theme.Muted; _connectionState.Margin = new(0, 4, 0, 0);
         Add(phone, _connectionState);
-        var route = CreateCard("02  音频路径", "02  Audio path", "指定输入和输出，声音只走这条路径。", "Choose an input and output for this route.");
+        var route = CreateCard("音频路径", "Audio path", "指定输入和输出，声音只走这条路径。", "Choose an input and output for this route.");
         AddField(route, "手机输入", "Phone input", _inputs);
         Localize(_allInputs, "显示其他输入设备", "Show other audio inputs"); Add(route, _allInputs);
         AddField(route, "播放到", "Play through", _outputs);
-        Add(route, Caption("设备状态会自动更新，无需手动刷新。", "Device availability updates automatically."));
         var options = CreateCard("音量与延迟", "Volume & latency", null, null);
         var volumeRow = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, Height = 34, Margin = new(0, 0, 0, 4) };
         volumeRow.ColumnStyles.Add(new(SizeType.Percent, 100)); volumeRow.ColumnStyles.Add(new(SizeType.Absolute, 52));
@@ -148,18 +152,27 @@ internal sealed partial class MainForm
         volumeRow.Controls.Add(_volume, 0, 0); volumeRow.Controls.Add(_volumeText, 1, 0);
         Add(options, volumeRow); Localize(_mute, "静音此路由", "Mute this route"); Add(options, _mute);
         _buffer.BorderStyle = BorderStyle.FixedSingle; _buffer.Margin = new(0, 3, 8, 4);
-        Add(options, MakeFlow(Caption("预缓冲", "Prebuffer"), _buffer, MakeLabel("ms")));
+        var bufferRow = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Top, ColumnCount = 3, RowCount = 1, Margin = new(0, 4, 0, 10) };
+        bufferRow.ColumnStyles.Add(new(SizeType.AutoSize)); bufferRow.ColumnStyles.Add(new(SizeType.AutoSize)); bufferRow.ColumnStyles.Add(new(SizeType.Percent, 100));
+        var bufferLabel = Caption("预缓冲", "Prebuffer"); var unit = MakeLabel("ms");
+        foreach (Control control in new Control[] { bufferLabel, _buffer, unit })
+        {
+            control.Dock = DockStyle.None; control.Anchor = AnchorStyles.Left;
+            control.Margin = new(0, 0, 8, 0);
+        }
+        bufferRow.Controls.Add(bufferLabel, 0, 0); bufferRow.Controls.Add(_buffer, 1, 0); bufferRow.Controls.Add(unit, 2, 0);
+        Add(options, bufferRow);
         Localize(_exclusive, "使用独占输出", "Use exclusive output"); Add(options, _exclusive);
         var status = CreateCard("实时状态", "Live status", null, null);
         Add(status, Caption("输入电平", "Input level"));
-        _meter.Margin = new(0, 2, 0, 14); Add(status, _meter);
-        _stats.AutoSize = false; _stats.Dock = DockStyle.Top; _stats.Height = 78;
+        _meter.Margin = new(0, 2, 0, 8); Add(status, _meter);
+        _stats.AutoSize = false; _stats.Dock = DockStyle.Top; _stats.Height = 64;
         _stats.Font = new("Segoe UI", 9); _stats.Padding = Padding.Empty; _stats.ForeColor = Theme.Ink;
         Add(status, _stats);
         var details = MakeButton(T("查看引擎详情", "Engine details"), (_, _) => SetPage(true));
-        Localize(details, "查看引擎详情", "Engine details"); ((AppButton)details).Tone = ButtonTone.Quiet;
+        Localize(details, "查看引擎详情", "Engine details"); ((AppButton)details).Tone = ButtonTone.Secondary;
         Add(status, MakeFlow(details));
-        _routeState.AutoSize = false; _routeState.Dock = DockStyle.Top; _routeState.Height = 64;
+        _routeState.AutoSize = true; _routeState.Dock = DockStyle.Top; _routeState.Margin = new(0, 0, 0, 8);
         _routeState.Font = new("Segoe UI", 8.5f); _routeState.ForeColor = Theme.Muted; _routeState.Padding = Padding.Empty;
         _cards.AddRange([phone, route, options, status]);
         _viewport.Controls.AddRange(_cards.Cast<Control>().ToArray());
@@ -167,17 +180,29 @@ internal sealed partial class MainForm
 
     private void BuildLogPage()
     {
-        var frame = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, BackColor = Theme.Surface, Padding = new(18) };
-        frame.RowStyles.Add(new(SizeType.AutoSize)); frame.RowStyles.Add(new(SizeType.AutoSize)); frame.RowStyles.Add(new(SizeType.Percent, 100));
-        var controls = MakeFlow(Caption("运行记录与诊断信息", "Activity & diagnostic details"), _refresh,
+        var frame = new BufferedTableLayoutPanel { Dock = DockStyle.Fill, RowCount = 5, ColumnCount = 1, BackColor = Theme.Surface, Margin = Padding.Empty };
+        frame.ColumnStyles.Add(new(SizeType.Percent, 100));
+        frame.SizeChanged += (_, _) => _routeState.MaximumSize = new(Math.Max(1, frame.ClientSize.Width), 0);
+        for (int i = 0; i < 4; i++) frame.RowStyles.Add(new(SizeType.AutoSize));
+        frame.RowStyles.Add(new(SizeType.Percent, 100));
+        var controls = MakeFlow(_refresh,
             MakeButton(T("蓝牙设置", "Bluetooth settings"), (_, _) => OpenBluetoothSettings()),
             MakeButton(T("清空显示", "Clear view"), (_, _) => _log.Clear()));
-        ((Button)controls.Controls[2]).Tag = new LocalizedText("蓝牙设置", "Bluetooth settings");
-        ((Button)controls.Controls[3]).Tag = new LocalizedText("清空显示", "Clear view");
+        ((Button)controls.Controls[1]).Tag = new LocalizedText("蓝牙设置", "Bluetooth settings");
+        ((Button)controls.Controls[2]).Tag = new LocalizedText("清空显示", "Clear view");
         Localize(_refresh, "刷新设备", "Refresh devices");
+        Localize(_logWrap, "自动换行", "Wrap lines"); Localize(_logFollow, "跟随最新日志", "Follow latest");
+        _logWrap.Checked = _settings.LogWordWrap; _log.WordWrap = _logWrap.Checked;
+        _logWrap.CheckedChanged += (_, _) => { _log.WordWrap = _logWrap.Checked; if (_logFollow.Checked) _log.ShowLatest(); SaveSelections(); };
+        _logFollow.CheckedChanged += (_, _) => { if (_logFollow.Checked) _log.ShowLatest(); };
+        _log.BrowseRequested += () => _logFollow.Checked = false;
+        var viewOptions = MakeFlow(_logWrap, _logFollow);
+        foreach (var check in new[] { _logWrap, _logFollow }) check.Margin = new(0, 9, 18, 0);
         _log.Font = new("Consolas", 9.5f); _log.BackColor = Theme.Surface; _log.ForeColor = Theme.Muted;
-        _log.WordWrap = false; _log.ScrollBars = ScrollBars.Both; _log.Margin = new(0, 12, 0, 0);
-        frame.Controls.Add(controls, 0, 0); frame.Controls.Add(_routeState, 0, 1); frame.Controls.Add(_log, 0, 2); _logsPage.Controls.Add(frame);
+        _log.Margin = new(0, 12, 0, 0);
+        frame.Controls.Add(Caption("运行记录与诊断信息", "Activity & diagnostic details"), 0, 0);
+        frame.Controls.Add(controls, 0, 1); frame.Controls.Add(_routeState, 0, 2);
+        frame.Controls.Add(viewOptions, 0, 3); frame.Controls.Add(_log, 0, 4); _logsPage.Controls.Add(frame);
     }
 
     private void SetPage(bool logs)
@@ -186,6 +211,7 @@ internal sealed partial class MainForm
         _routeTab.Tone = logs ? ButtonTone.Quiet : ButtonTone.Primary;
         _logsTab.Tone = logs ? ButtonTone.Primary : ButtonTone.Quiet;
         if (!logs) LayoutCards();
+        else if (_logFollow.Checked) _log.ShowLatest();
     }
     private void LayoutChrome()
     {
@@ -199,14 +225,24 @@ internal sealed partial class MainForm
         // Use the font's actual preferred height, including CJK font fallback.
         int subtitleTop = titleTop + _title.PreferredSize.Height + S(4);
         _subtitle.Location = new(S(76), subtitleTop);
-        int navTop = subtitleTop + _subtitle.PreferredSize.Height + S(12);
-        _routeTab.SetBounds(S(24), navTop, S(102), S(32)); _routeTab.AutoSize = false;
-        _logsTab.SetBounds(S(134), navTop, S(114), S(32)); _logsTab.AutoSize = false;
-        _shell.RowStyles[1].Height = navTop + S(44);
-        int fw = _footer.ClientSize.Width;
-        _start.SetBounds(fw - S(312), S(18), S(158), S(40));
-        _stop.SetBounds(fw - S(144), S(18), S(120), S(40));
-        _footerHint.SetBounds(S(24), S(17), Math.Max(S(180), fw - S(366)), S(46));
+        int textBottom = subtitleTop + _subtitle.PreferredSize.Height;
+        // Header and footer SizeChanged can fire at different stages of the same
+        // table layout pass. Use their shared available width to avoid stale modes.
+        int chromeWidth = _shell.ClientSize.Width;
+        int navLeft = chromeWidth - S(24 + 224);
+        bool inline = navLeft >= Math.Max(_title.Right, _subtitle.Right) + S(16);
+        int navTop = inline ? S(24) : textBottom + S(8);
+        if (!inline) navLeft = S(24);
+        _routeTab.SetBounds(navLeft, navTop, S(102), S(32)); _routeTab.AutoSize = false;
+        _logsTab.SetBounds(navLeft + S(110), navTop, S(114), S(32)); _logsTab.AutoSize = false;
+        _shell.RowStyles[1].Height = Math.Max(textBottom, navTop + S(32)) + S(12);
+        int fw = chromeWidth;
+        bool narrowFooter = fw < S(640);
+        _shell.RowStyles[3].Height = S(narrowFooter ? 100 : 64);
+        int buttonTop = S(narrowFooter ? 48 : 12);
+        _start.SetBounds(fw - S(312), buttonTop, S(158), S(40));
+        _stop.SetBounds(fw - S(144), buttonTop, S(120), S(40));
+        _footerHint.SetBounds(S(24), S(narrowFooter ? 8 : 12), narrowFooter ? fw - S(48) : Math.Max(S(180), fw - S(366)), S(narrowFooter ? 34 : 40));
         }
         finally { _layingChrome = false; }
     }
@@ -215,6 +251,15 @@ internal sealed partial class MainForm
         if (!_layoutReady || _layingOut || !_viewport.Visible) return;
         _layoutDirty = true;
         if (!_layoutTimer.Enabled) _layoutTimer.Start();
+    }
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (!_layoutReady || _layingChrome) return;
+        LayoutChrome();
+        // Row styles changed from a child SizeChanged callback may have arrived
+        // during a table pass. Apply the final chrome heights after form resizing.
+        _shell.PerformLayout();
     }
     private void InvalidateCardMeasurements()
     {
@@ -225,7 +270,7 @@ internal sealed partial class MainForm
     {
         if (!_layoutReady || _layingOut || _cards.Count == 0) return;
         _layoutTimer.Stop(); _layoutDirty = false;
-        int pad = S(24), gap = S(16);
+        int pad = S(24), verticalPad = S(12), gap = S(12);
         int scrollbar = SystemInformation.VerticalScrollBarWidth;
         // Reserve a stable scrollbar gutter. ClientSize itself shrinks when a vertical
         // scrollbar appears; recover that width so visibility cannot flip the layout.
@@ -234,63 +279,59 @@ internal sealed partial class MainForm
         if (_lastContentWidth == width) return;
         _layingOut = true;
         _layoutPasses++;
+        int oldY = -_viewport.AutoScrollPosition.Y;
+        int anchor = _cards.FindIndex(c => c.Bottom > 0);
+        int anchorTop = anchor < 0 ? 0 : _cards[anchor].Top;
+        int targetY = oldY;
         _viewport.SuspendLayout();
         try
         {
+            // Place in document coordinates, then restore the reader's position.
+            // Keeping old negative child coordinates while changing the extent can
+            // otherwise leave an empty tail or briefly create horizontal scrolling.
+            _viewport.AutoScrollPosition = Point.Empty;
             bool columns = _twoColumns is null ? width >= S(850) : _twoColumns.Value ? width >= S(830) : width >= S(870);
             _twoColumns = columns;
-            int cardWidth = columns ? (width - gap) / 2 : width;
+            int cardWidth = columns ? (width - gap) / 2 : Math.Min(width, S(520));
             int[] heights = _cards.Select(c => c.MeasureHeight(cardWidth)).ToArray();
-            Point scroll = _viewport.AutoScrollPosition;
-            void Place(int index, int x, int y) => _cards[index].SetBounds(x + scroll.X, y + scroll.Y, cardWidth, heights[index]);
+            void Place(int index, int x, int y) => _cards[index].SetBounds(x, y, cardWidth, heights[index]);
             int total;
             if (columns)
             {
                 int firstRow = Math.Max(heights[0], heights[1]), secondRow = Math.Max(heights[2], heights[3]);
                 heights[0] = heights[1] = firstRow; heights[2] = heights[3] = secondRow;
-                Place(0, pad, pad); Place(1, pad + cardWidth + gap, pad);
-                Place(2, pad, pad + firstRow + gap); Place(3, pad + cardWidth + gap, pad + firstRow + gap);
-                total = pad * 2 + gap + firstRow + secondRow;
+                Place(0, pad, verticalPad); Place(1, pad + cardWidth + gap, verticalPad);
+                Place(2, pad, verticalPad + firstRow + gap); Place(3, pad + cardWidth + gap, verticalPad + firstRow + gap);
+                total = verticalPad * 2 + gap + firstRow + secondRow;
             }
             else
             {
-                int y = pad;
-                for (int i = 0; i < _cards.Count; i++) { Place(i, pad, y); y += heights[i] + gap; }
-                total = y - gap + pad;
+                int y = verticalPad;
+                int left = pad + (width - cardWidth) / 2;
+                for (int i = 0; i < _cards.Count; i++) { Place(i, left, y); y += heights[i] + gap; }
+                total = y - gap + verticalPad;
             }
             _viewport.AutoScrollMinSize = new(0, total);
+            if (oldY > 0 && anchor >= 0) targetY = _cards[anchor].Top - anchorTop;
             _lastContentWidth = width;
         }
-        finally { _viewport.ResumeLayout(true); _layingOut = false; }
+        finally
+        {
+            _viewport.ResumeLayout(true);
+            _viewport.ScrollToY(targetY);
+            _layingOut = false;
+        }
     }
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
         if (!_layoutReady) return;
-        _shell.RowStyles[0].Height = S(30); _shell.RowStyles[1].Height = S(100); _shell.RowStyles[3].Height = S(78);
+        _shell.RowStyles[0].Height = S(30); _shell.RowStyles[1].Height = S(100); _shell.RowStyles[3].Height = S(64);
         InvalidateCardMeasurements();
         LayoutChrome(); LayoutCards();
     }
 
-    private static ComboBox MakeCombo()
-    {
-        var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Top, FlatStyle = FlatStyle.Flat,
-            DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 27, IntegralHeight = false, DropDownHeight = 280,
-            BackColor = Theme.Surface, ForeColor = Theme.Ink, Margin = new(0, 2, 0, 10) };
-        combo.DrawItem += (_, e) =>
-        {
-            bool selected = (e.State & DrawItemState.Selected) != 0;
-            using var background = new SolidBrush(selected ? Theme.Hover : Theme.Surface);
-            e.Graphics.FillRectangle(background, e.Bounds);
-            string text = e.Index >= 0 ? DisplayItem(combo.Items[e.Index]) : "";
-            var bounds = e.Bounds; bounds.Inflate(-8, 0);
-            TextRenderer.DrawText(e.Graphics, text, combo.Font, bounds, combo.Enabled ? Theme.Ink : Theme.Muted,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        };
-        combo.DropDown += (_, _) => combo.DropDownWidth = Math.Min(1000, Math.Max(combo.Width,
-            combo.Items.Cast<object>().Select(o => TextRenderer.MeasureText(DisplayItem(o), combo.Font).Width + 40).DefaultIfEmpty(combo.Width).Max()));
-        return combo;
-    }
+    private static ComboBox MakeCombo() => new DeviceComboBox { DisplayText = DisplayItem };
     private static string DisplayItem(object? item) => item is AudioEndpoint ep
         ? ep.Name + (ep.State == 2 ? T("  [已禁用]", "  [Disabled]") : ep.Flow == 1
             ? ep.IsActive ? T("  [就绪]", "  [Ready]") : T("  [等待音频]", "  [Waiting]") : "") : item?.ToString() ?? "";
@@ -300,7 +341,7 @@ internal sealed partial class MainForm
         if (click is not null) button.Click += click;
         return button;
     }
-    private static Label MakeLabel(string text) => new() { Text = text, AutoSize = true, UseMnemonic = false, Dock = DockStyle.Top, Padding = new(0, 3, 0, 3), Margin = new(0, 0, 0, 5) };
+    private static Label MakeLabel(string text) => new() { Text = text, AutoSize = true, UseMnemonic = false, Dock = DockStyle.Top, Padding = new(0, 1, 0, 1), Margin = new(0, 0, 0, 4) };
     private static Label Caption(string zh, string en)
     {
         var label = MakeLabel(T(zh, en)); label.ForeColor = Theme.Muted; label.Font = new("Segoe UI", 9);
@@ -316,7 +357,7 @@ internal sealed partial class MainForm
     {
         var card = new SurfaceCard();
         var title = MakeLabel(T(zh, en)); title.Font = new("Segoe UI", 12, FontStyle.Bold); Localize(title, zh, en);
-        title.Margin = new(0, 0, 0, 10); Add(card, title);
+        title.Margin = new(0, 0, 0, 6); Add(card, title);
         if (descriptionZh is not null) Add(card, Caption(descriptionZh, descriptionEn!));
         return card;
     }
@@ -391,15 +432,18 @@ internal sealed partial class MainForm
     internal void RenderPreview(string path, bool logs, bool bottom)
     {
         SetPage(logs); PerformLayout(); LayoutChrome(); LayoutCards();
+        if (!logs && !bottom) _viewport.ScrollToY(0);
         if (bottom && !logs) _viewport.ScrollControlIntoView(_cards[^1]);
         Application.DoEvents();
         using var bitmap = new Bitmap(Width, Height);
         DrawToBitmap(bitmap, new Rectangle(0, 0, Width, Height));
         bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
         if (_footer.Bottom > ClientSize.Height || _start.Right > _footer.Width) throw new InvalidOperationException("Footer controls are outside the window.");
+        if (_footerHint.Bounds.IntersectsWith(_start.Bounds) || _footerHint.Bounds.IntersectsWith(_stop.Bounds))
+            throw new InvalidOperationException("Footer hint overlaps routing buttons.");
         if (_preferencesMenu.Bounds.Right > _topBar.Items[^1].Bounds.Left)
             throw new InvalidOperationException("Top bar controls overlap.");
-        if (_subtitle.Top < _title.Bottom || _subtitle.Bottom > _routeTab.Top)
+        if (_subtitle.Top < _title.Bottom || _subtitle.Bounds.IntersectsWith(_routeTab.Bounds) || _subtitle.Bounds.IntersectsWith(_logsTab.Bounds))
             throw new InvalidOperationException("Header text overlaps adjacent controls.");
         if (logs && _log.ClientSize.Height < 40) throw new InvalidOperationException("The log viewport is not accessible.");
         if (bottom && !logs && _cards[^1].Bottom > _viewport.ClientSize.Height + 2)
@@ -418,7 +462,7 @@ internal sealed partial class MainForm
     {
         Size original = Size;
         var samples = new List<object>();
-        foreach (int width in new[] { 720, 760, 900, 940, 980, 1120, 1400, 980, 940, 900, 760, 1120 })
+        foreach (int width in new[] { 480, 540, 640, 720, 760, 900, 940, 980, 1120, 1400, 980, 940, 900, 640, 480, 1120 })
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             Size = new(width, 700); Application.DoEvents(); LayoutCards();
@@ -443,7 +487,7 @@ internal sealed partial class MainForm
     }
     internal void DisposePreview()
     {
-        _layoutTimer.Dispose(); _tray.Dispose(); _timer.Dispose(); _tips.Dispose(); _router.Dispose(); _lifetime.Dispose(); _mark.Image?.Dispose();
+        _layoutTimer.Dispose(); _tray.Dispose(); _timer.Dispose(); _meterTimer.Dispose(); _tips.Dispose(); _router.Dispose(); _lifetime.Dispose(); _mark.Image?.Dispose();
         _allowClose = true; Close();
     }
 }

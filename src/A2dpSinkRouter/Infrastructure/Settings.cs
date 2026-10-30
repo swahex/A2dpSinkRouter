@@ -22,6 +22,7 @@ internal sealed class Settings
     public string Language { get; set; } = "zh-CN";
     public string Appearance { get; set; } = "light";
     public bool CloseToTray { get; set; } = true;
+    public bool LogWordWrap { get; set; } = true;
     public Dictionary<string, SavedRoute> Routes { get; set; } = new();
     public static string DirectoryPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "A2dpSinkRouter");
     public static Settings Load()

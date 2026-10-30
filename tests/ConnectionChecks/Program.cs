@@ -9,6 +9,63 @@ static async Task MustCancel(Task task)
 
 try
 {
+    var unknownSessions = new List<FakeSession>();
+    var retryMessages = new List<string>();
+    await using var unknownRecovery = new ConnectionController(_ =>
+    {
+        var s = new FakeSession { Failure = unknownSessions.Count == 0
+            ? new PlaybackOpenException("UnknownFailure", null, "未连接") : null };
+        unknownSessions.Add(s); return s;
+    });
+    unknownRecovery.Diagnostic += retryMessages.Add;
+    await unknownRecovery.ConnectAsync("phone", CancellationToken.None);
+    Require(unknownSessions.Count == 2 && unknownSessions[0].DisposeCount == 1 &&
+        unknownRecovery.State("phone") == "已连接" && retryMessages.Count == 1 && retryMessages[0].Contains("ExtendedError=<none>"),
+        "UnknownFailure did not recover with a fresh session or lost native diagnostics");
+    Console.WriteLine("PASS UnknownFailure with no extended error retries with a fresh session and diagnostics");
+
+    int unknownAttempts = 0;
+    var persistentUnknown = new PlaybackOpenException("UnknownFailure", null, "未连接");
+    var exhaustedSessions = new List<FakeSession>();
+    await using var exhausted = new ConnectionController(_ =>
+    {
+        unknownAttempts++;
+        var s = new FakeSession { Failure = persistentUnknown }; exhaustedSessions.Add(s); return s;
+    });
+    try { await exhausted.ConnectAsync("phone", CancellationToken.None); throw new Exception("Expected persistent UnknownFailure"); }
+    catch (PlaybackOpenException ex) { Require(ReferenceEquals(ex, persistentUnknown), "Final failure was replaced"); }
+    Require(unknownAttempts == 3 && exhaustedSessions.All(s => s.DisposeCount == 1) && exhausted.State("phone") == "未连接",
+        "Persistent UnknownFailure retries were unbounded or retained a session");
+    Console.WriteLine("PASS persistent UnknownFailure stops after three attempts and releases all sessions");
+
+    foreach (var failure in new[]
+    {
+        new PlaybackOpenException("DeniedBySystem", null, "未连接"),
+        new PlaybackOpenException("RequestTimedOut", null, "未连接"),
+        new PlaybackOpenException("UnknownFailure", new System.Runtime.InteropServices.COMException("access denied", unchecked((int)0x80070005)), "未连接")
+    })
+    {
+        int attempts = 0;
+        await using var rejected = new ConnectionController(_ => { attempts++; return new FakeSession { Failure = failure }; });
+        try { await rejected.ConnectAsync("phone", CancellationToken.None); throw new Exception("Expected rejected open"); }
+        catch (PlaybackOpenException ex) { Require(ReferenceEquals(ex, failure), "Original error was replaced"); }
+        Require(attempts == 1 && !failure.CanRetry, "Permanent failure or timeout was retried");
+    }
+    var busyNative = new System.Runtime.InteropServices.COMException("busy", unchecked((int)0x800700AA));
+    var busyOpen = new PlaybackOpenException("UnknownFailure", busyNative, "未连接");
+    Require(busyOpen.CanRetry && busyOpen.HResult == busyNative.HResult && ReferenceEquals(busyOpen.InnerException, busyNative),
+        "Retryable native error lost its HRESULT or inner exception");
+    Console.WriteLine("PASS denial and timeout are not retried; native HRESULT and inner exception are preserved");
+
+    using var unknownCancel = new CancellationTokenSource();
+    int cancelAttempts = 0;
+    var cancelledSession = new FakeSession { Failure = persistentUnknown, OnDispose = unknownCancel.Cancel };
+    await using var cancelledUnknown = new ConnectionController(_ => { cancelAttempts++; return cancelledSession; });
+    await MustCancel(cancelledUnknown.ConnectAsync("phone", unknownCancel.Token));
+    Require(cancelAttempts == 1 && cancelledSession.DisposeCount == 1 && cancelledUnknown.State("phone") == "未连接",
+        "Cancellation after UnknownFailure started another attempt or leaked a session");
+    Console.WriteLine("PASS cancellation during UnknownFailure recovery prevents another native attempt");
+
     var sessions = new List<FakeSession>();
     await using var controller = new ConnectionController(_ => { var s = new FakeSession(); sessions.Add(s); return s; });
     var states = new List<(string Id, string State)>();

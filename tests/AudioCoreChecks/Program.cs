@@ -11,6 +11,13 @@ static void Require(bool condition, string message)
 // escaping to Windows as an unhandled exception (which may open an error dialog).
 try
 {
+var meterPeak = new PeakAccumulator();
+meterPeak.Add(0.9f); meterPeak.Add(0.1f); meterPeak.Add(0);
+Require(meterPeak.ReadAndReset() == 0.9f, "A short input transient was overwritten before the UI read it");
+Require(meterPeak.ReadAndReset() == 0, "Meter peak was retained after consumption");
+meterPeak.Add(0.2f);
+Require(meterPeak.ReadAndReset() == 0.2f, "Meter did not accept a new peak after reset");
+Console.WriteLine("PASS meter retains packet peaks between UI frames and resets after consumption");
 unsafe
 {
     byte* data = stackalloc byte[8];

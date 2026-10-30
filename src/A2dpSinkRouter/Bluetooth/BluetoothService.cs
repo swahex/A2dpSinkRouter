@@ -12,6 +12,11 @@ internal sealed record BluetoothSource(string Id, string Name, Guid? ContainerId
 internal sealed class BluetoothService : IAsyncDisposable
 {
     private readonly ConnectionController _controller = new(id => new PlaybackSession(id));
+    public event Action<string>? Diagnostic
+    {
+        add => _controller.Diagnostic += value;
+        remove => _controller.Diagnostic -= value;
+    }
     public event Action<string, string>? StateChanged
     {
         add => _controller.StateChanged += value;
@@ -67,8 +72,9 @@ internal sealed class BluetoothService : IAsyncDisposable
             timeout.CancelAfter(TimeSpan.FromSeconds(25));
             await _connection.StartAsync().AsTask(timeout.Token);
             var result = await _connection.OpenAsync().AsTask(timeout.Token);
+            cancellation.ThrowIfCancellationRequested();
             if (result.Status != AudioPlaybackConnectionOpenResultStatus.Success)
-                throw new InvalidOperationException($"蓝牙连接失败：{result.Status}，{result.ExtendedError?.Message}");
+                throw new PlaybackOpenException(result.Status.ToString(), result.ExtendedError, State);
         }
         public void Dispose()
         {

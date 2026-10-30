@@ -8,7 +8,7 @@ Receive Bluetooth audio from your phone on Windows and play it through your pref
 
 **[Get it from Microsoft Store](https://apps.microsoft.com/detail/9nh7kcmvkcv3)** · **[Download portable ZIP](https://github.com/swahex/A2dpSinkRouter/releases/latest)**
 
-Microsoft Store **1.4.3.0** and portable **0.4.3** share source baseline **0.4.3**. The Store manages installation, updates and removal; GitHub continues to provide self-contained and framework-dependent ZIPs.
+The GitHub portable edition **0.4.5** and Microsoft Store edition **1.4.5.0** share the same **0.4.5** source baseline and functionality. They differ in version numbering, packaging, installation and update methods.
 
 ![A2dpSinkRouter](images/main-window.png)
 
@@ -59,6 +59,10 @@ Smaller buffers are more sensitive to packet arrival jitter and clock difference
 
 Levels, frame counts, queue times, and device periods are diagnostic values, not end-to-end Bluetooth latency measurements.
 
+In **Activity log**, enable **Wrap lines** to read long entries within the window, or disable it for horizontal scrolling. **Follow latest** scrolls to incoming entries; scrolling back or selecting text pauses it so you can read and copy without interruption. Check **Follow latest** again to return to the newest entry and resume following. The wrap preference is saved. **Clear view** clears only the on-screen text, while the log file remains in the data folder.
+
+Closed device selectors pass the mouse wheel to the page to prevent accidental device changes. Open a selector to scroll its choices, or use the keyboard. Hover over a selected device to read its full name.
+
 Portable ZIP settings and logs are stored in `%LOCALAPPDATA%\A2dpSinkRouter\`. To remove a portable copy, exit from the tray and delete its extracted folder. To also clear its settings and logs, delete that data directory.
 
 The Store version keeps settings and logs in its package's `LocalCache\A2dpSinkRouter` directory. Updates normally preserve this data; ordinary Windows uninstall or app reset removes package-managed data. Exit from the tray before an update. **Preferences → Open data folder** opens the active channel's data location. Bluetooth pairings, separately installed .NET runtimes and copies exported elsewhere remain managed separately.
@@ -98,11 +102,12 @@ node tools/Draw-Icon.cjs
 
 Choose the **self-contained** ZIP for a machine without .NET installed, or the smaller **framework-dependent** ZIP when .NET 10 Desktop Runtime x64 is already installed. Both packages must be fully extracted. Self-contained builds bundle their own runtime; runtime security fixes require rebuilding and replacing the application package.
 
-Normal pushes to `main` and pull requests targeting `main` run the Windows build and synthetic checks. A matching version tag such as `v0.4.2` runs the release checks, packages both deployment modes, and creates a **draft** GitHub Release using that version's changelog entry. Review the notes and assets before publishing it. Manual CI runs remain available.
+Normal pushes to `main` and pull requests targeting `main` run the Windows build and synthetic checks. A matching version tag such as `v0.4.5` runs the release checks, packages both deployment modes, and creates a **draft** GitHub Release using that version's changelog entry. Review the notes and assets before publishing it. Manual CI runs remain available.
 
 The existing Windows API baseline remains build 19041. This is an application compatibility target, not a promise of Microsoft support for every Windows version above that build. See the [.NET Windows support matrix](https://learn.microsoft.com/dotnet/core/install/windows) for supported operating systems; test the package on the intended Windows version.
 
 ## Architecture
+
 
 Windows `AudioPlaybackConnection` manages Bluetooth reception. The data path calls Core Audio directly, capturing the selected input and routing it through bounded buffering, resampling and device-clock compensation to the selected WASAPI output.
 

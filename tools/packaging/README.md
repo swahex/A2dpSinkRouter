@@ -31,7 +31,9 @@ This is a portable application: exit from the tray and delete the extracted fold
 
 ## Diagnostics and documentation
 
-Open **Activity log** for diagnostics. Settings and logs are stored in `%LOCALAPPDATA%\A2dpSinkRouter\`. Logs may include device names and identifiers; sanitize them before sharing.
+Open **Activity log** for diagnostics. **Wrap lines** adapts long entries to the window; disable it for horizontal scrolling. Scrolling back or selecting text pauses **Follow latest**; check it again to resume. **Clear view** clears the display without deleting the log file.
+
+Settings and logs are stored in `%LOCALAPPDATA%\A2dpSinkRouter\`. Logs may include device names and identifiers; sanitize them before sharing.
 
 Hardware testing by the maintainer confirmed normal operation across multiple phones, PCs and headsets. Queue times and device periods are local diagnostics, not end-to-end Bluetooth latency measurements.
 

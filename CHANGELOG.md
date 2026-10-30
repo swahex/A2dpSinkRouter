@@ -1,5 +1,17 @@
 # Changelog
 
+## Microsoft Store 1.4.5.0
+
+- Build from source 0.4.5, including its reconnect, input meter and UI improvements.
+- Set both application and package versions to 1.4.5.0 while preserving the existing Store identity and package data location.
+
+## 0.4.5
+
+- Improve Bluetooth reconnect recovery with bounded retries and native error diagnostics.
+- Make the input meter smoother with a 16 ms refresh and retained packet peaks.
+- Compact the main page, support narrower single-column windows, and improve control alignment and device selection.
+- Add log wrapping and follow/pause controls that preserve the reading position and selected text.
+
 ## Microsoft Store 1.4.3.0
 
 - Publish the self-contained x64 MSIX edition on [Microsoft Store](https://apps.microsoft.com/detail/9nh7kcmvkcv3), based on source version 0.4.3. Its application and package versions are both 1.4.3.0; portable releases remain 0.4.3.

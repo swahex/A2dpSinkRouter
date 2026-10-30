@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/A2dpSinkRouter/Audio/PcmFormat.cs" Link="PcmFormat.cs" />
+    <Compile Include="../../src/A2dpSinkRouter/Audio/PeakAccumulator.cs" Link="PeakAccumulator.cs" />
     <Compile Include="../../src/A2dpSinkRouter/Audio/FrameQueue.cs" Link="FrameQueue.cs" />
     <Compile Include="../../src/A2dpSinkRouter/Audio/RouteBuffer.cs" Link="RouteBuffer.cs" />
     <Compile Include="../../src/A2dpSinkRouter/Audio/RouteStartGate.cs" Link="RouteStartGate.cs" />

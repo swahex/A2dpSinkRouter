@@ -28,6 +28,7 @@ internal sealed class ConnectionController(Func<string, IPlaybackSession> create
     private long? _releasedAt;
     private bool _disposed;
     public event Action<string, string>? StateChanged;
+    public event Action<string>? Diagnostic;
 
     public string State(string id)
     {
@@ -96,6 +97,13 @@ internal sealed class ConnectionController(Func<string, IPlaybackSession> create
                     {
                         // Only retry the known success-then-closed race, never cancellation,
                         // access denial, timeout, or an arbitrary native exception.
+                        CloseCurrent(notify: false);
+                    }
+                    catch (PlaybackOpenException ex) when (ex.CanRetry && attempt < 2 && !cancellation.IsCancellationRequested)
+                    {
+                        Diagnostic?.Invoke($"蓝牙重试 {attempt + 1}/2：{ex.Message}");
+                        // The old transport can still be shutting down after a phone
+                        // Bluetooth toggle or cancelled Open. Recreate after cooldown.
                         CloseCurrent(notify: false);
                     }
                 }

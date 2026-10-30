@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/A2dpSinkRouter/Bluetooth/ConnectionController.cs" Link="ConnectionController.cs" />
+    <Compile Include="../../src/A2dpSinkRouter/Bluetooth/PlaybackOpenException.cs" Link="PlaybackOpenException.cs" />
   </ItemGroup>
 </Project>

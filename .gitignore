@@ -4,6 +4,9 @@ build/
 out/
 .vs/
 .tools/
+.local/
+*.pfx
+*.p12
 **/bin/
 **/obj/
 artifacts/

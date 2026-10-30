@@ -32,9 +32,14 @@ internal sealed partial class MainForm : Form
     private readonly Label _routeState = MakeLabel("路由已停止");
     private readonly Label _stats = MakeLabel("缓冲和设备周期是本地指标，不代表蓝牙端到端延迟。");
     private readonly LevelMeter _meter = new();
-    private readonly TextBox _log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None };
+    private readonly LogView _log = new();
+    private readonly CheckBox _logWrap = new() { AutoSize = true };
+    private readonly CheckBox _logFollow = new() { AutoSize = true, Checked = true };
     private readonly NotifyIcon _tray;
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 250 };
+    private readonly System.Windows.Forms.Timer _meterTimer = new() { Interval = 16 };
+    private long _lastMeterUpdate = Stopwatch.GetTimestamp();
+    private float _displayPeak;
     private List<AudioEndpoint> _endpoints = [];
     private bool _binding, _busy, _closing, _allowClose;
     private string? _sourceId;
@@ -64,7 +69,7 @@ internal sealed partial class MainForm : Form
         DoubleBuffered = true;
         AutoScaleDimensions = new(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        Size = new(1120, 880); MinimumSize = new(720, 560);
+        Size = new(1024, 720); MinimumSize = new(480, 560);
         StartPosition = FormStartPosition.CenterScreen;
         Font = new("Segoe UI", 10);
         BackColor = Theme.Background; ForeColor = Theme.Ink;
@@ -134,7 +139,23 @@ internal sealed partial class MainForm : Form
                 _endpointMonitor = MonitorEndpointsAsync();
             }
         };
-        if (!preview) _timer.Start();
+        _meterTimer.Tick += (_, _) =>
+        {
+            long now = Stopwatch.GetTimestamp();
+            double elapsed = Stopwatch.GetElapsedTime(_lastMeterUpdate, now).TotalSeconds;
+            _lastMeterUpdate = now;
+            float peak = _router.ReadMeterPeak();
+            // Immediate attack, time-based release, independent of UI timer jitter.
+            _displayPeak = _router.Running ? Math.Max(peak, _displayPeak * (float)Math.Exp(-elapsed / 0.12)) : 0;
+            _meter.Value = Math.Clamp((int)(_displayPeak * 1000), 0, 1000);
+        };
+        _bluetooth.Diagnostic += message =>
+        {
+            if (_closing || !IsHandleCreated) return;
+            try { BeginInvoke(() => { if (!_closing) Log(Engine(message)); }); }
+            catch (InvalidOperationException) { }
+        };
+        if (!preview) { _timer.Start(); _meterTimer.Start(); }
         Resize += (_, _) => { if (!preview && WindowState == FormWindowState.Minimized) HideToTray(); };
         FormClosing += OnClosing;
         Shown += (_, _) =>
@@ -167,7 +188,9 @@ internal sealed partial class MainForm : Form
         catch (OperationCanceledException) { if (!_closing) Log(T("操作已取消或连接超时。", "The operation was cancelled or the connection timed out.")); }
         catch (Exception ex)
         {
-            Log(F("操作失败：{0} (0x{1:X8})", "Operation failed: {0} (0x{1:X8})", Engine(ex.Message), ex.HResult));
+            Log(ex is PlaybackOpenException
+                ? F("操作失败：{0}", "Operation failed: {0}", Engine(ex.Message))
+                : F("操作失败：{0} (0x{1:X8})", "Operation failed: {0} (0x{1:X8})", Engine(ex.Message), ex.HResult));
             if (!_closing) MessageBox.Show(this, Engine(ex.Message), T("操作失败", "Operation failed"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         finally { _busy = false; if (!_closing) { UpdateButtons(); UpdateStatus(); } }
@@ -401,6 +424,7 @@ internal sealed partial class MainForm : Form
         _settings.ShowAllInputs = _allInputs.Checked;
         _settings.ExclusiveOutput = _exclusive.Checked;
         _settings.Language = UiText.Language; _settings.CloseToTray = _closeToTray.Checked;
+        _settings.LogWordWrap = _logWrap.Checked;
         if (_sourceId is not null) _settings.Routes[_sourceId] = new() { InputId = _settings.InputId, OutputId = _settings.OutputId };
         if (_preview) return;
         try { _settings.Save(); } catch (Exception ex) { Log(T("设置保存失败：", "Could not save settings: ") + Engine(ex.Message)); }
@@ -420,7 +444,6 @@ internal sealed partial class MainForm : Form
     {
         var state = _router.Status;
         _routeState.Text = _routeStart.Requested is not null ? _waitingMessage ?? T("正在检查设备…", "Checking devices…") : Engine(state.Description);
-        _meter.Value = Math.Clamp((int)(state.Peak * 1000), 0, 1000);
         _stats.Text = DescribeFlow(state) + "\n\n" +
             F("队列 {0:0.0} ms    欠载 {1:N0}\n输入 {2:N0} 包    有声输出 {3:N0} 帧", "Queue {0:0.0} ms    Underruns {1:N0}\nInput {2:N0} packets    Signal out {3:N0} frames",
                 state.QueueMs, state.Underruns, state.CapturePackets, state.OutputSignalFrames);
@@ -470,9 +493,8 @@ internal sealed partial class MainForm : Form
     }
     private void Log(string message)
     {
-        if (_log.TextLength > 24000) _log.Text = _log.Text[^12000..];
         string line = $"[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}";
-        _log.AppendText(line);
+        _log.AppendEntry(line, _logFollow.Checked);
         if (_preview) return;
         try
         {
@@ -496,7 +518,7 @@ internal sealed partial class MainForm : Form
         }
         e.Cancel = true;
         if (_closing) return;
-        _closing = true; Enabled = false; _timer.Stop(); _lifetime.Cancel();
+        _closing = true; Enabled = false; _timer.Stop(); _meterTimer.Stop(); _lifetime.Cancel();
         SaveSelections();
         try
         {
@@ -506,7 +528,7 @@ internal sealed partial class MainForm : Form
         }
         finally
         {
-            _layoutTimer.Dispose(); _router.Dispose(); _tray.Dispose(); _timer.Dispose(); _lifetime.Dispose(); _tips.Dispose(); _mark.Image?.Dispose();
+            _layoutTimer.Dispose(); _router.Dispose(); _tray.Dispose(); _timer.Dispose(); _meterTimer.Dispose(); _lifetime.Dispose(); _tips.Dispose(); _mark.Image?.Dispose();
             _allowClose = true; Close();
         }
     }
