@@ -23,9 +23,11 @@ Audio endpoint availability refreshes automatically. Device loss stops an active
 - **Window → Minimize to tray** keeps audio running. Double-click the tray icon to restore.
 - **Window → Exit application** stops and releases audio streams and Bluetooth connections.
 - Closing the window goes to the tray by default; this preference can be disabled.
-- Stopping routing keeps the phone connected. Prebuffer defaults to 12 ms, adjustable from 5 to 100 ms. Stop routing before changing buffer or exclusive-mode settings. Exclusive mode occupies the selected output device.
+- Stopping routing keeps the phone connected. Prebuffer defaults to 25 ms, adjustable from 5 to 100 ms. Stop routing before changing buffer or exclusive-mode settings. Exclusive mode occupies the selected output device.
 
 Smaller buffers are more sensitive to packet arrival jitter and clock differences; the default does not guarantee stable playback on every device. If playback breaks up or the underrun count keeps rising, stop routing, increase the prebuffer (try 40 ms first), and restart routing. A larger buffer adds local waiting time.
+
+When the phone pauses playback, Windows may stop delivering capture packets. The router treats this as an input pause, discards the stale pre-pause buffer and resumes from a clean prebuffer; a short prompt sound after the pause is not reported as an underrun. The live-status card shows sample rate, device period and endpoint buffer sizes, while the activity log keeps the pause and underrun counters.
 
 This is a portable application: exit from the tray and delete the extracted folder to remove it. To also clear saved settings and logs, remove `%LOCALAPPDATA%\A2dpSinkRouter\`. **Preferences → Open data folder** opens that location. Bluetooth pairings and separately installed .NET runtimes are managed by Windows.
 

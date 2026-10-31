@@ -1,8 +1,11 @@
+using System.Diagnostics;
+
 namespace A2dpSinkRouter.Audio;
 
 internal sealed record RouteStatus(bool Running, string Description, string? Error, double QueueMs,
     long CapturedFrames, long RenderedFrames, long Underruns, long DroppedFrames, long Discontinuities, float Peak, double DriftPpm,
-    long CapturePackets, long InputSignalFrames, long SourceFramesRead, long OutputSignalFrames, float OutputPeak, bool Primed);
+    long CapturePackets, long InputSignalFrames, long SourceFramesRead, long OutputSignalFrames, float OutputPeak, bool Primed,
+    long IdleGaps, bool InputIdle, long RenderFrames, long PeakRenderFrames);
 
 internal sealed class AudioRouter : IDisposable
 {
@@ -20,15 +23,22 @@ internal sealed class AudioRouter : IDisposable
     public float ReadMeterPeak() => _running ? _meterPeak.ReadAndReset() : 0;
     private long _captured, _rendered, _underruns, _dropped, _discontinuities;
     private long _capturePackets, _inputSignalFrames, _sourceFramesRead, _outputSignalFrames;
+    private long _idleGaps, _renderFrames, _peakRenderFrames;
+    private bool _inputIdle;
     private float _outputPeak;
     private bool _primed;
+    // A pause on the phone stops capture packets entirely. Give normal packet
+    // gaps and short stalls time to recover before treating the input as idle.
+    private const double InputIdleMs = 500;
+    public long ConsumePeakRenderFrames() => Interlocked.Exchange(ref _peakRenderFrames, 0);
     public float Gain { set => Volatile.Write(ref _gain, Math.Clamp(value, 0, 1)); }
     public bool Muted { set => Volatile.Write(ref _muted, value); }
     public RouteStatus Status => new(_running, _description, _error, Volatile.Read(ref _queueMs),
         Interlocked.Read(ref _captured), Interlocked.Read(ref _rendered), Interlocked.Read(ref _underruns),
         Interlocked.Read(ref _dropped), Interlocked.Read(ref _discontinuities), Volatile.Read(ref _peak), Volatile.Read(ref _driftPpm),
         Interlocked.Read(ref _capturePackets), Interlocked.Read(ref _inputSignalFrames), Interlocked.Read(ref _sourceFramesRead),
-        Interlocked.Read(ref _outputSignalFrames), Volatile.Read(ref _outputPeak), Volatile.Read(ref _primed));
+        Interlocked.Read(ref _outputSignalFrames), Volatile.Read(ref _outputPeak), Volatile.Read(ref _primed),
+        Interlocked.Read(ref _idleGaps), Volatile.Read(ref _inputIdle), Interlocked.Read(ref _renderFrames), Interlocked.Read(ref _peakRenderFrames));
 
     public async Task StartAsync(RouteOptions options)
     {
@@ -36,6 +46,7 @@ internal sealed class AudioRouter : IDisposable
         _stop.Reset(); _error = null;
         _captured = _rendered = _underruns = _dropped = _discontinuities = 0;
         _capturePackets = _inputSignalFrames = _sourceFramesRead = _outputSignalFrames = 0;
+        _idleGaps = 0; _renderFrames = 0; _peakRenderFrames = 0; _inputIdle = false;
         _outputPeak = 0; _primed = false;
         _queueMs = _driftPpm = 0; _peak = 0;
         _meterPeak.ReadAndReset();
@@ -85,6 +96,8 @@ internal sealed class AudioRouter : IDisposable
             Native.Check(output.Client.Start());
             _running = true;
             started.TrySetResult();
+            long lastPacketTicks = Stopwatch.GetTimestamp();
+            bool receivedInput = false;
             while (true)
             {
                 int signaled = WaitHandle.WaitAny(events, 1000);
@@ -99,7 +112,7 @@ internal sealed class AudioRouter : IDisposable
                     Native.Check(input.Capture.GetBuffer(out nint data, out uint frames, out uint flags, out _, out _));
                     try
                     {
-                        buffer.BeginPacket((flags & Native.Discontinuity) != 0);
+                        buffer.BeginPacket((flags & Native.Discontinuity) != 0, frames > 0);
                         bool silent = (flags & Native.Silent) != 0;
                         if (frames > 0 && !silent && data == 0) throw new IOException("采集端点返回了无效的非静音数据指针。");
                         byte* bytes = (byte*)data;
@@ -120,12 +133,21 @@ internal sealed class AudioRouter : IDisposable
                         Interlocked.Add(ref _captured, frames);
                         Interlocked.Increment(ref _capturePackets);
                         Interlocked.Add(ref _inputSignalFrames, signalFrames);
+                        if (frames > 0) buffer.NoteInputLevel(signalFrames == 0);
                     }
                     finally { Native.Check(input.Capture.ReleaseBuffer(frames)); }
+                    if (frames > 0)
+                    {
+                        lastPacketTicks = Stopwatch.GetTimestamp();
+                        receivedInput = true;
+                    }
                     Native.Check(input.Capture.GetNextPacketSize(out packet));
                 }
 
                 if (packet > 0) input.Ready.Set();
+                if (receivedInput && Stopwatch.GetElapsedTime(lastPacketTicks).TotalMilliseconds >= InputIdleMs)
+                    buffer.EnterIdle();
+                Volatile.Write(ref _inputIdle, buffer.Idle);
                 bool renderReady = signaled == 1 || output.Ready.WaitOne(0);
                 // Shared mode may be serviced on either event using current padding.
                 // Exclusive mode must write a full block only after a render event.
@@ -140,6 +162,8 @@ internal sealed class AudioRouter : IDisposable
                     }
                     if (frames > 0)
                     {
+                        Interlocked.Exchange(ref _renderFrames, frames);
+                        if (frames > _peakRenderFrames) _peakRenderFrames = frames;
                         buffer.BeginRender(frames);
                         float gain = Volatile.Read(ref _muted) ? 0 : Volatile.Read(ref _gain);
                         Native.Check(output.Render.GetBuffer(frames, out nint data));
@@ -174,6 +198,7 @@ internal sealed class AudioRouter : IDisposable
                 Interlocked.Exchange(ref _dropped, buffer.DroppedFrames);
                 Interlocked.Exchange(ref _discontinuities, buffer.Discontinuities);
                 Interlocked.Exchange(ref _underruns, buffer.Underruns);
+                Interlocked.Exchange(ref _idleGaps, buffer.IdleGaps);
                 Interlocked.Exchange(ref _sourceFramesRead, buffer.SourceFramesRead);
                 Volatile.Write(ref _primed, buffer.Primed);
                 Volatile.Write(ref _driftPpm, buffer.DriftPpm);

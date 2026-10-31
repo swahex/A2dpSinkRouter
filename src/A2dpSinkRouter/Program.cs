@@ -55,6 +55,7 @@ internal static class Program
                 if (args.Contains("--dark")) preview.ChangeAppearance(true);
                 if (args.Contains("--switch-theme")) { preview.ChangeAppearance(!UI.Theme.Dark); preview.ChangeAppearance(!UI.Theme.Dark); }
                 if (args.Contains("--switch-language")) preview.SwitchPreviewLanguage(language == "en-US" ? "zh-CN" : "en-US");
+                if (args.Contains("--lock-selectors")) preview.LockSelectorsForPreview();
                 if (args.Contains("--resize-check")) preview.CheckPreviewResize(Path.GetFullPath(args[1]) + ".resize.json");
                 if (args.Contains("--interaction-check")) preview.CheckPreviewInteraction(Path.GetFullPath(args[1]) + ".interaction.json");
                 preview.RenderPreview(Path.GetFullPath(args[1]), args.Contains("--logs"), args.Contains("--bottom"));

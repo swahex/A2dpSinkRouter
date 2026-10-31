@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Drawing.Drawing2D;
+using A2dpSinkRouter.Infrastructure;
 
 namespace A2dpSinkRouter.UI;
 
@@ -10,7 +11,11 @@ internal static class Theme
     public static Color Surface => Background;
     public static Color Ink => Dark ? Color.FromArgb(235, 235, 235) : Color.FromArgb(30, 30, 30);
     public static Color Muted => Dark ? Color.FromArgb(170, 170, 170) : Color.FromArgb(100, 100, 100);
+    // Clearly faded in both themes without matching the page background.
+    public static Color Faded => Dark ? Color.FromArgb(140, 140, 140) : Color.FromArgb(150, 150, 150);
     public static Color Border => Dark ? Color.FromArgb(65, 65, 65) : Color.FromArgb(218, 218, 218);
+    // Input fields use a stronger outline than section dividers so the box is visible on white.
+    public static Color FieldBorder => Dark ? Color.FromArgb(110, 110, 110) : Color.FromArgb(160, 160, 160);
     public static Color Blue => Ink;
     public static Color Green => Ink;
     public static Color Red => Dark ? Color.FromArgb(255, 165, 165) : Color.FromArgb(168, 40, 40);
@@ -133,16 +138,20 @@ internal sealed class SurfaceCard : Panel
     public TableLayoutPanel Content { get; } = new BufferedTableLayoutPanel { ColumnCount = 1, AutoSize = true, Dock = DockStyle.Top, Padding = new(8, 8, 8, 8), Margin = Padding.Empty, BackColor = Theme.Surface };
     private int _measuredWidth = -1, _measuredHeight;
     private Label[]? _wrappedLabels;
+    private readonly List<(Control Control, Padding Margin)> _contentRows = [];
+    private bool _distributed;
     public int MeasureCount { get; private set; }
     public SurfaceCard()
     {
         DoubleBuffered = true; ResizeRedraw = true; BackColor = Theme.Background; Padding = new(0, 8, 0, 4);
         Content.ColumnStyles.Add(new(SizeType.Percent, 100)); Controls.Add(Content);
     }
+    internal void TrackContent(Control control) => _contentRows.Add((control, control.Margin));
     public int MeasureHeight(int width)
     {
         if (_measuredWidth == width) return _measuredHeight;
         MeasureCount++;
+        ResetDistribution();
         SuspendLayout(); Content.SuspendLayout();
         try
         {
@@ -158,6 +167,37 @@ internal sealed class SurfaceCard : Panel
             return _measuredHeight;
         }
         finally { Content.ResumeLayout(false); ResumeLayout(true); }
+    }
+    // A card stretched by the page uses its (bounded) extra height as even gaps
+    // between field groups. Captions and titles stay attached to the content below.
+    public void DistributeExtraHeight()
+    {
+        ResetDistribution();
+        if (_contentRows.Count < 2 || _measuredHeight <= 0) return;
+        int extra = Height - _measuredHeight;
+        if (extra <= 0) return;
+        var gaps = new List<Control>();
+        for (int i = 0; i < _contentRows.Count - 1; i++)
+        {
+            var control = _contentRows[i].Control;
+            if (control is Label label && (label.Font.Bold || label.Tag is LocalizedText)) continue;
+            gaps.Add(_contentRows[i + 1].Control);
+        }
+        if (gaps.Count == 0) return;
+        int each = extra / gaps.Count, remainder = extra % gaps.Count;
+        for (int i = 0; i < gaps.Count; i++)
+        {
+            var target = gaps[i]; var margin = target.Margin;
+            target.Margin = new Padding(margin.Left, margin.Top + each + (i < remainder ? 1 : 0), margin.Right, margin.Bottom);
+        }
+        _distributed = true;
+        Content.PerformLayout();
+    }
+    private void ResetDistribution()
+    {
+        if (!_distributed) return;
+        foreach (var (control, margin) in _contentRows) control.Margin = margin;
+        _distributed = false;
     }
     public void InvalidateMeasure() => _measuredWidth = -1;
     private static IEnumerable<Control> Descendants(Control root)

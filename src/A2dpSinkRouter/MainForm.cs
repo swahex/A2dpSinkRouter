@@ -13,9 +13,9 @@ internal sealed partial class MainForm : Form
     private readonly AudioRouter _router = new();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Settings _settings;
-    private readonly ComboBox _phones = MakeCombo();
-    private readonly ComboBox _inputs = MakeCombo();
-    private readonly ComboBox _outputs = MakeCombo();
+    private readonly DeviceComboBox _phones = MakeCombo();
+    private readonly DeviceComboBox _inputs = MakeCombo();
+    private readonly DeviceComboBox _outputs = MakeCombo();
     private readonly Button _connect = MakeButton("连接 / 重新连接");
     private readonly Button _disconnect = MakeButton("断开手机");
     private readonly Button _refresh = MakeButton("刷新设备");
@@ -25,12 +25,12 @@ internal sealed partial class MainForm : Form
     private readonly ToolStripMenuItem _reconnect = new() { CheckOnClick = true };
     private readonly CheckBox _mute = new() { Text = "静音", AutoSize = true };
     private readonly CheckBox _exclusive = new() { Text = "独占输出（运行时占用此设备）", AutoSize = true };
-    private readonly NumericUpDown _buffer = new() { Minimum = 5, Maximum = 100, Value = 12, Width = 75 };
+    private readonly NumericUpDown _buffer = new() { Minimum = 5, Maximum = 100, Value = 25, Width = 75 };
     private readonly VolumeSlider _volume = new();
     private readonly Label _volumeText = new() { AutoSize = true, Text = "100%", Padding = new(0, 6, 12, 0) };
     private readonly Label _connectionState = MakeLabel("手机未连接");
     private readonly Label _routeState = MakeLabel("路由已停止");
-    private readonly Label _stats = MakeLabel("缓冲和设备周期是本地指标，不代表蓝牙端到端延迟。");
+    private readonly Label _stats = MakeLabel("等待开始路由");
     private readonly LevelMeter _meter = new();
     private readonly LogView _log = new();
     private readonly CheckBox _logWrap = new() { AutoSize = true };
@@ -46,6 +46,9 @@ internal sealed partial class MainForm : Form
     private string? _lastRouteError;
     private Task _operation = Task.CompletedTask;
     private DateTime _lastTelemetry = DateTime.MinValue;
+    private long _loggedUnderruns, _loggedPauses;
+    // Current log plus one rotated file keeps the data folder under about 2 MB.
+    private const long MaxLogBytes = 1_000_000;
     private readonly RouteStartGate _routeStart = new();
     private Task<List<AudioEndpoint>>? _endpointScan;
     private Task _endpointMonitor = Task.CompletedTask;
@@ -443,41 +446,57 @@ internal sealed partial class MainForm : Form
     private void UpdateStatus()
     {
         var state = _router.Status;
-        _routeState.Text = _routeStart.Requested is not null ? _waitingMessage ?? T("正在检查设备…", "Checking devices…") : Engine(state.Description);
-        _stats.Text = DescribeFlow(state) + "\n\n" +
-            F("队列 {0:0.0} ms    欠载 {1:N0}\n输入 {2:N0} 包    有声输出 {3:N0} 帧", "Queue {0:0.0} ms    Underruns {1:N0}\nInput {2:N0} packets    Signal out {3:N0} frames",
-                state.QueueMs, state.Underruns, state.CapturePackets, state.OutputSignalFrames);
+        SetStatusText(_routeState, _routeStart.Requested is not null ? _waitingMessage ?? T("正在检查设备…", "Checking devices…") : Engine(state.Description));
+        SetStatusText(_stats, DescribeFlow(state));
         _badge.Text = _busy ? T("处理中", "Working") : _routeStart.Requested is not null ? T("等待音频", "Waiting")
             : state.Running ? T("正在路由", "Live") : state.Error is not null ? T("需处理", "Attention") : T("就绪", "Ready");
         _badge.Accent = state.Error is not null && _routeStart.Requested is null ? Theme.Red : state.Running ? Theme.Green : _busy || _routeStart.Requested is not null ? Theme.Blue : Theme.Muted;
         _footerHint.Text = _routeStart.Requested is not null ? _waitingMessage : state.Running ? T("音频正在发送到所选设备。收起到托盘后仍会继续。", "Audio is going to your chosen device. It keeps playing in the tray.")
             : T("选择输入和输出，开始你的专属音频路径。", "Choose an input and output to start your audio route.");
-        if (state.Running && (DateTime.UtcNow - _lastTelemetry).TotalSeconds >= 5)
+        if (state.Running)
         {
-            _lastTelemetry = DateTime.UtcNow;
-            Log(DescribeTelemetry(state));
+            // Log underruns/pauses as they happen; otherwise 5 s while active and
+            // 60 s while the phone is paused to keep the file small.
+            bool reset = state.Underruns < _loggedUnderruns || state.IdleGaps < _loggedPauses;
+            bool changed = state.Underruns != _loggedUnderruns || state.IdleGaps != _loggedPauses;
+            double interval = state.InputIdle ? 60 : 5;
+            if (reset || changed || (DateTime.UtcNow - _lastTelemetry).TotalSeconds >= interval)
+            {
+                _lastTelemetry = DateTime.UtcNow;
+                _loggedUnderruns = state.Underruns; _loggedPauses = state.IdleGaps;
+                if (!reset) { Log(DescribeTelemetry(state)); _router.ConsumePeakRenderFrames(); }
+            }
         }
+        else { _loggedUnderruns = state.Underruns; _loggedPauses = state.IdleGaps; }
         if (_routeStart.Requested is null && state.Error is not null && state.Error != _lastRouteError)
         {
             _lastRouteError = state.Error; Log(T("音频引擎：", "Audio engine: ") + Engine(state.Error));
         }
         UpdateButtons();
     }
+    // The status card has fixed text heights, so status updates only repaint
+    // labels instead of re-measuring and moving every card.
+    private void SetStatusText(Label label, string text)
+    {
+        if (label.Text != text) label.Text = text;
+    }
     private string DescribeFlow(RouteStatus state)
     {
         if (_routeStart.Requested is not null) return T("就绪后自动开始，可随时取消", "Starts when ready. You can cancel anytime.");
         if (!state.Running) return T("等待开始路由", "Ready to start routing");
         if (state.CapturePackets == 0) return T("等待手机音频", "Waiting for phone audio");
+        if (state.InputIdle) return T("手机已暂停，等待音频", "Phone paused; waiting for audio");
         if (state.InputSignalFrames == 0) return T("已收到输入，当前为静音", "Input received; currently silent");
         if (_mute.Checked || _volume.Value == 0) return T("此路由已静音", "This route is muted");
         if (state.OutputSignalFrames > 0) return T("音频已发送到目标输出", "Audio submitted to your output");
         return state.Primed ? T("等待输出音频", "Waiting to submit audio") : T("正在预缓冲", "Prebuffering audio");
     }
     private string DescribeTelemetry(RouteStatus state) => DescribeFlow(state) + F(
-        "；采集包={0}，采集帧={1}，输入有声帧={2}，源读取帧={3}，输出帧={4}，输出有声帧={5}，输入峰值={6:0.000000}，输出峰值={7:0.000000}，预缓冲就绪={8}，队列={9:0.0}ms，欠载={10}，不连续={11}，丢帧={12}",
-        "; packets={0}, captured={1}, input signal={2}, source reads={3}, rendered={4}, output signal={5}, input peak={6:0.000000}, output peak={7:0.000000}, primed={8}, queue={9:0.0}ms, underruns={10}, gaps={11}, dropped={12}",
+        "；采集包={0}，采集帧={1}，输入有声帧={2}，源读取帧={3}，输出帧={4}，输出有声帧={5}，输入峰值={6:0.000000}，输出峰值={7:0.000000}，预缓冲就绪={8}，队列={9:0.0}ms，欠载={10}，暂停={11}，漂移={12:0.0}ppm，渲染帧={13}（峰值{14}），不连续={15}，丢帧={16}",
+        "; packets={0}, captured={1}, input signal={2}, source reads={3}, rendered={4}, output signal={5}, input peak={6:0.000000}, output peak={7:0.000000}, primed={8}, queue={9:0.0}ms, underruns={10}, pauses={11}, drift={12:0.0}ppm, render frames={13} (peak {14}), gaps={15}, dropped={16}",
         state.CapturePackets, state.CapturedFrames, state.InputSignalFrames, state.SourceFramesRead, state.RenderedFrames, state.OutputSignalFrames,
-        state.Peak, state.OutputPeak, state.Primed, state.QueueMs, state.Underruns, state.Discontinuities, state.DroppedFrames);
+        state.Peak, state.OutputPeak, state.Primed, state.QueueMs, state.Underruns, state.IdleGaps, state.DriftPpm, state.RenderFrames,
+        state.PeakRenderFrames, state.Discontinuities, state.DroppedFrames);
     private void UpdateButtons()
     {
         bool running = _router.Status.Running;
@@ -487,8 +506,10 @@ internal sealed partial class MainForm : Form
         _disconnect.Text = _connectCancellation is not null ? T("取消连接", "Cancel connection") : T("断开", "Disconnect");
         _start.Enabled = !_busy && !running && !waiting; _stop.Enabled = !_busy && (running || waiting);
         _stop.Text = waiting ? T("取消等待", "Cancel waiting") : T("停止路由", "Stop");
-        _phones.Enabled = _inputs.Enabled = _outputs.Enabled = _allInputs.Enabled = _buffer.Enabled = !_busy && !running && !waiting;
-        _exclusive.Enabled = !_busy && !running && !waiting;
+        bool locked = _busy || running || waiting;
+        _phones.Locked = _inputs.Locked = _outputs.Locked = locked;
+        _allInputs.Enabled = _buffer.Enabled = !locked;
+        _exclusive.Enabled = !locked;
         _toTrayItem.Enabled = !_closing; _exitItem.Enabled = !_closing;
     }
     private void Log(string message)
@@ -500,7 +521,7 @@ internal sealed partial class MainForm : Form
         {
             Directory.CreateDirectory(Settings.DirectoryPath);
             string path = Path.Combine(Settings.DirectoryPath, "router.log");
-            if (File.Exists(path) && new FileInfo(path).Length > 1_000_000) File.Move(path, path + ".old", true);
+            if (File.Exists(path) && new FileInfo(path).Length > MaxLogBytes) File.Move(path, path + ".old", true);
             File.AppendAllText(path, line);
         }
         catch (IOException) { }

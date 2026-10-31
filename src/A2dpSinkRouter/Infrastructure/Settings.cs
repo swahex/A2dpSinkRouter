@@ -13,7 +13,7 @@ internal sealed class Settings
     public string? LastBluetoothId { get; set; }
     public string? InputId { get; set; }
     public string? OutputId { get; set; }
-    public int BufferMs { get; set; } = 12;
+    public int BufferMs { get; set; } = 25;
     public int Volume { get; set; } = 100;
     public bool Muted { get; set; }
     public bool ReconnectOnStart { get; set; }

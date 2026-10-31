@@ -7,10 +7,11 @@ internal static class RouteBufferChecks
         if (!condition) throw new Exception(message);
     }
 
-    private static void Push(RouteBuffer buffer, int frames, bool discontinuity = false)
+    private static void Push(RouteBuffer buffer, int frames, bool discontinuity = false, bool silent = false)
     {
-        buffer.BeginPacket(discontinuity);
-        for (int i = 0; i < frames; i++) buffer.Push(0.25f, -0.25f);
+        buffer.BeginPacket(discontinuity, frames > 0);
+        for (int i = 0; i < frames; i++) buffer.Push(silent ? 0 : 0.25f, silent ? 0 : -0.25f);
+        if (frames > 0) buffer.NoteInputLevel(silent);
     }
 
     private static int Render(RouteBuffer buffer, int frames)
@@ -32,6 +33,66 @@ internal static class RouteBufferChecks
         ClockDrift();
         PacketJitter();
         PrebufferAndResume();
+        IdlePause();
+    }
+
+    private static void IdlePause()
+    {
+        const int rate = 48000;
+        var buffer = new RouteBuffer(rate, rate, 20);
+        Push(buffer, 4800, true);
+        Require(Render(buffer, 480) == 480 && buffer.Primed, "Idle check must begin with primed audio");
+        for (int block = 0; block < 12; block++) Render(buffer, 480);
+        Require(buffer.Underruns == 0 && !buffer.Primed,
+            "Draining without input must remain a pending starvation, not a confirmed underrun");
+        buffer.EnterIdle();
+        Require(buffer.Underruns == 0 && buffer.IdleGaps == 1 && buffer.Idle && buffer.QueueMs < 0.01,
+            "A pause without any following packet must be reported as idle, not as an underrun");
+        buffer.EnterIdle();
+        Require(buffer.IdleGaps == 1, "Repeated idle notices must count a single pause");
+
+        Push(buffer, 4800, true);
+        Require(Render(buffer, 480) == 480 && buffer.Primed && !buffer.Idle && buffer.IdleGaps == 1 && buffer.Underruns == 0,
+            "Resume after a pause must prime cleanly without a phantom underrun");
+
+        // Input that returns before the idle timeout keeps the starvation count:
+        // the output really did run dry while audio was still arriving.
+        var interrupted = new RouteBuffer(rate, rate, 20);
+        Push(interrupted, 4800, true);
+        Require(Render(interrupted, 480) == 480, "Interrupted check must begin with primed audio");
+        for (int block = 0; block < 12; block++) Render(interrupted, 480);
+        Require(interrupted.Underruns == 0 && !interrupted.Primed, "Interrupted check must starve once");
+        Push(interrupted, 480, true);
+        Require(interrupted.Underruns == 1, "Returning input must confirm the pending starvation as an underrun");
+        interrupted.EnterIdle();
+        Require(interrupted.Underruns == 1 && interrupted.IdleGaps == 1,
+            "Input returning before the idle notice must keep a genuine underrun");
+
+        // Drivers that keep the stream alive but deliver only all-zero packets can
+        // also drain the queue between packets. That silence is not an underrun.
+        var muted = new RouteBuffer(rate, rate, 20);
+        Push(muted, 4800, true);
+        Require(Render(muted, 480) == 480, "Silent-input check must begin with primed audio");
+        muted.NoteInputLevel(true);
+        for (int block = 0; block < 12; block++) Render(muted, 480);
+        Require(!muted.Primed && muted.Underruns == 0,
+            "Starving between all-zero input packets must not count as an underrun");
+
+        // A short prompt sound after a pause plays, drains the queue, and then the
+        // driver falls back to silent keepalive packets. That tail is silence, not
+        // an audible render failure.
+        var prompt = new RouteBuffer(rate, rate, 20);
+        Push(prompt, 4800, true);
+        Require(Render(prompt, 480) == 480, "Prompt check must begin with primed audio");
+        for (int block = 0; block < 12; block++) Render(prompt, 480);
+        prompt.EnterIdle();
+        Push(prompt, 960, true); // 20 ms prompt sound
+        for (int block = 0; block < 13; block++) Render(prompt, 480);
+        Require(!prompt.Primed && prompt.Underruns == 0, "Prompt tail must stay pending before keepalive");
+        Push(prompt, 480, true, silent: true);
+        Require(prompt.Underruns == 0,
+            "A short prompt sound followed by silent keepalive must not count as an underrun");
+        Console.WriteLine("PASS idle pauses stay separate from render underruns and resume from a clean queue");
     }
 
     private static void ClockDrift()
@@ -131,9 +192,10 @@ internal static class RouteBufferChecks
             Require(Render(buffer, block) == block && buffer.Primed,
                 "The exact startup threshold must admit a complete render block");
 
-            // No input for 200 ms: one starvation transition, then silent prebuffering.
+            // No input for 200 ms: one pending starvation, then silent prebuffering.
             for (int elapsed = 0; elapsed < 9600; elapsed += block) Render(buffer, block);
-            Require(!buffer.Primed && buffer.Underruns == 1, "A pause must count one underrun and return to prebuffering");
+            Require(!buffer.Primed && buffer.Underruns == 0,
+                "A pause must stay pending until input resumes or an idle pause is declared");
             int queued = (int)Math.Round(buffer.QueueMs * 48);
             Push(buffer, threshold - 1 - queued, true);
             Require(Render(buffer, block) == 0 && buffer.Underruns == 1,

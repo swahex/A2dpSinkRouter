@@ -42,7 +42,7 @@ internal sealed partial class MainForm
     private readonly System.Windows.Forms.Timer _layoutTimer = new() { Interval = 40 };
     private bool _layoutDirty, _resizingWindow;
     private bool? _twoColumns;
-    private int _lastContentWidth = -1;
+    private int _lastContentWidth = -1, _lastViewportHeight = -1;
     private int _layoutPasses;
     private bool _layingChrome;
     private int S(int value) => (int)Math.Round(value * DeviceDpi / 96f);
@@ -85,8 +85,8 @@ internal sealed partial class MainForm
         _footer.Paint += (_, e) => { using var pen = new Pen(Theme.Border); e.Graphics.DrawLine(pen, 0, 0, _footer.Width, 0); };
         _viewport.SizeChanged += (_, _) => ScheduleCardLayout();
         _layoutTimer.Tick += (_, _) => { _layoutTimer.Stop(); if (_layoutDirty) LayoutCards(); };
-        ResizeBegin += (_, _) => _resizingWindow = true;
-        ResizeEnd += (_, _) => { _resizingWindow = false; LayoutCards(); };
+        ResizeBegin += (_, _) => { _resizingWindow = true; _layoutTimer.Stop(); };
+        ResizeEnd += (_, _) => { _resizingWindow = false; LayoutChrome(); LayoutCards(); };
         _layoutReady = true;
         SetPage(false); LayoutChrome();
     }
@@ -165,25 +165,27 @@ internal sealed partial class MainForm
         Localize(_exclusive, "使用独占输出", "Use exclusive output"); Add(options, _exclusive);
         var status = CreateCard("实时状态", "Live status", null, null);
         Add(status, Caption("输入电平", "Input level"));
-        _meter.Margin = new(0, 2, 0, 8); Add(status, _meter);
-        _stats.AutoSize = false; _stats.Dock = DockStyle.Top; _stats.Height = 64;
-        _stats.Font = new("Segoe UI", 9); _stats.Padding = Padding.Empty; _stats.ForeColor = Theme.Ink;
+        _meter.Margin = new(0, 2, 0, 4); Add(status, _meter);
+        _stats.AutoSize = false; _stats.Dock = DockStyle.Top; _stats.Margin = new(0, 0, 0, 2);
+        _stats.Font = new("Segoe UI", 9.5f); _stats.Padding = Padding.Empty; _stats.ForeColor = Theme.Ink;
+        _stats.AutoEllipsis = true; _stats.Height = _stats.Font.Height + S(4);
         Add(status, _stats);
-        var details = MakeButton(T("查看引擎详情", "Engine details"), (_, _) => SetPage(true));
-        Localize(details, "查看引擎详情", "Engine details"); ((AppButton)details).Tone = ButtonTone.Secondary;
-        Add(status, MakeFlow(details));
-        _routeState.AutoSize = true; _routeState.Dock = DockStyle.Top; _routeState.Margin = new(0, 0, 0, 8);
+        _routeState.AutoSize = false; _routeState.Dock = DockStyle.Top; _routeState.Margin = new(0, 0, 0, 4);
         _routeState.Font = new("Segoe UI", 8.5f); _routeState.ForeColor = Theme.Muted; _routeState.Padding = Padding.Empty;
+        _routeState.AutoEllipsis = true; _routeState.Height = _routeState.Font.Height * 3 + S(4);
+        Add(status, _routeState);
+        var details = MakeButton(T("查看诊断日志", "View activity log"), (_, _) => SetPage(true));
+        Localize(details, "查看诊断日志", "View activity log"); ((AppButton)details).Tone = ButtonTone.Secondary;
+        var detailsFlow = MakeFlow(details); detailsFlow.Margin = new(0, 2, 0, 0); Add(status, detailsFlow);
         _cards.AddRange([phone, route, options, status]);
         _viewport.Controls.AddRange(_cards.Cast<Control>().ToArray());
     }
 
     private void BuildLogPage()
     {
-        var frame = new BufferedTableLayoutPanel { Dock = DockStyle.Fill, RowCount = 5, ColumnCount = 1, BackColor = Theme.Surface, Margin = Padding.Empty };
+        var frame = new BufferedTableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1, BackColor = Theme.Surface, Margin = Padding.Empty };
         frame.ColumnStyles.Add(new(SizeType.Percent, 100));
-        frame.SizeChanged += (_, _) => _routeState.MaximumSize = new(Math.Max(1, frame.ClientSize.Width), 0);
-        for (int i = 0; i < 4; i++) frame.RowStyles.Add(new(SizeType.AutoSize));
+        for (int i = 0; i < 3; i++) frame.RowStyles.Add(new(SizeType.AutoSize));
         frame.RowStyles.Add(new(SizeType.Percent, 100));
         var controls = MakeFlow(_refresh,
             MakeButton(T("蓝牙设置", "Bluetooth settings"), (_, _) => OpenBluetoothSettings()),
@@ -201,8 +203,8 @@ internal sealed partial class MainForm
         _log.Font = new("Consolas", 9.5f); _log.BackColor = Theme.Surface; _log.ForeColor = Theme.Muted;
         _log.Margin = new(0, 12, 0, 0);
         frame.Controls.Add(Caption("运行记录与诊断信息", "Activity & diagnostic details"), 0, 0);
-        frame.Controls.Add(controls, 0, 1); frame.Controls.Add(_routeState, 0, 2);
-        frame.Controls.Add(viewOptions, 0, 3); frame.Controls.Add(_log, 0, 4); _logsPage.Controls.Add(frame);
+        frame.Controls.Add(controls, 0, 1); frame.Controls.Add(viewOptions, 0, 2);
+        frame.Controls.Add(_log, 0, 3); _logsPage.Controls.Add(frame);
     }
 
     private void SetPage(bool logs)
@@ -250,6 +252,8 @@ internal sealed partial class MainForm
     {
         if (!_layoutReady || _layingOut || !_viewport.Visible) return;
         _layoutDirty = true;
+        // Reflow once when the drag ends instead of re-measuring on every pixel.
+        if (_resizingWindow) return;
         if (!_layoutTimer.Enabled) _layoutTimer.Start();
     }
     protected override void OnResize(EventArgs e)
@@ -263,10 +267,10 @@ internal sealed partial class MainForm
     }
     private void InvalidateCardMeasurements()
     {
-        _lastContentWidth = -1;
+        _lastContentWidth = -1; _lastViewportHeight = -1;
         foreach (var card in _cards) card.InvalidateMeasure();
     }
-    private void LayoutCards()
+    private void LayoutCards(int pass = 0)
     {
         if (!_layoutReady || _layingOut || _cards.Count == 0) return;
         _layoutTimer.Stop(); _layoutDirty = false;
@@ -276,7 +280,8 @@ internal sealed partial class MainForm
         // scrollbar appears; recover that width so visibility cannot flip the layout.
         int fullWidth = _viewport.ClientSize.Width + (_viewport.VerticalScroll.Visible ? scrollbar : 0);
         int width = Math.Max(S(280), fullWidth - pad * 2 - scrollbar);
-        if (_lastContentWidth == width) return;
+        int availableHeight = _viewport.ClientSize.Height;
+        if (_lastContentWidth == width && _lastViewportHeight == availableHeight) return;
         _layingOut = true;
         _layoutPasses++;
         int oldY = -_viewport.AutoScrollPosition.Y;
@@ -294,26 +299,44 @@ internal sealed partial class MainForm
             _twoColumns = columns;
             int cardWidth = columns ? (width - gap) / 2 : Math.Min(width, S(520));
             int[] heights = _cards.Select(c => c.MeasureHeight(cardWidth)).ToArray();
-            void Place(int index, int x, int y) => _cards[index].SetBounds(x, y, cardWidth, heights[index]);
+            void Place(int index, int x, int y)
+            {
+                _cards[index].SetBounds(x, y, cardWidth, heights[index]);
+                _cards[index].DistributeExtraHeight();
+            }
             int total;
+            int topOffset;
             if (columns)
             {
                 int firstRow = Math.Max(heights[0], heights[1]), secondRow = Math.Max(heights[2], heights[3]);
+                int baseTotal = verticalPad * 2 + gap + firstRow + secondRow;
+                // Grow cards only to a bounded amount; a much taller window then
+                // centers the grid instead of pulling every card apart.
+                int growth = Math.Min(Math.Max(0, availableHeight - baseTotal), S(160));
+                int firstGrowth = growth / 2;
+                firstRow += firstGrowth; secondRow += growth - firstGrowth;
                 heights[0] = heights[1] = firstRow; heights[2] = heights[3] = secondRow;
-                Place(0, pad, verticalPad); Place(1, pad + cardWidth + gap, verticalPad);
-                Place(2, pad, verticalPad + firstRow + gap); Place(3, pad + cardWidth + gap, verticalPad + firstRow + gap);
-                total = verticalPad * 2 + gap + firstRow + secondRow;
+                total = baseTotal + growth;
+                topOffset = verticalPad + Math.Max(0, availableHeight - total) / 2;
+                Place(0, pad, topOffset); Place(1, pad + cardWidth + gap, topOffset);
+                Place(2, pad, topOffset + firstRow + gap); Place(3, pad + cardWidth + gap, topOffset + firstRow + gap);
             }
             else
             {
-                int y = verticalPad;
+                int baseTotal = verticalPad * 2 + heights.Sum() + gap * (heights.Length - 1);
+                int growth = Math.Min(Math.Max(0, availableHeight - baseTotal), S(40) * heights.Length);
+                int each = growth / heights.Length, remainder = growth % heights.Length;
+                for (int i = 0; i < heights.Length; i++) heights[i] += each + (i < remainder ? 1 : 0);
+                total = baseTotal + growth;
+                int y = verticalPad + Math.Max(0, availableHeight - total) / 2;
                 int left = pad + (width - cardWidth) / 2;
                 for (int i = 0; i < _cards.Count; i++) { Place(i, left, y); y += heights[i] + gap; }
-                total = y - gap + verticalPad;
+                topOffset = verticalPad;
             }
-            _viewport.AutoScrollMinSize = new(0, total);
+            _viewport.AutoScrollMinSize = new(0, Math.Max(total, availableHeight));
             if (oldY > 0 && anchor >= 0) targetY = _cards[anchor].Top - anchorTop;
             _lastContentWidth = width;
+            _lastViewportHeight = availableHeight;
         }
         finally
         {
@@ -321,6 +344,10 @@ internal sealed partial class MainForm
             _viewport.ScrollToY(targetY);
             _layingOut = false;
         }
+        // Clearing horizontal scrolling changes the usable height. Recompute once
+        // so the fill calculation uses the height the user actually sees.
+        if (pass < 2 && _viewport.ClientSize.Height != availableHeight)
+            LayoutCards(pass + 1);
     }
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
@@ -331,7 +358,7 @@ internal sealed partial class MainForm
         LayoutChrome(); LayoutCards();
     }
 
-    private static ComboBox MakeCombo() => new DeviceComboBox { DisplayText = DisplayItem };
+    private static DeviceComboBox MakeCombo() => new DeviceComboBox { DisplayText = DisplayItem };
     private static string DisplayItem(object? item) => item is AudioEndpoint ep
         ? ep.Name + (ep.State == 2 ? T("  [已禁用]", "  [Disabled]") : ep.Flow == 1
             ? ep.IsActive ? T("  [就绪]", "  [Ready]") : T("  [等待音频]", "  [Waiting]") : "") : item?.ToString() ?? "";
@@ -367,6 +394,7 @@ internal sealed partial class MainForm
         content.RowStyles.Add(new(SizeType.AutoSize)); content.Controls.Add(control, 0, row);
         control.Anchor |= AnchorStyles.Left | AnchorStyles.Right;
         if (control is CheckBox) control.Margin = new(0, 4, 0, 7);
+        card.TrackContent(control);
     }
     private static void AddField(SurfaceCard card, string zh, string en, Control control) { Add(card, Caption(zh, en)); Add(card, control); }
 
@@ -423,7 +451,7 @@ internal sealed partial class MainForm
         _binding = false;
         _connectionState.Text = T("已连接 · 示例手机", "Connected · Example Phone"); _connectionState.ForeColor = Theme.Green;
         _badge.Text = T("界面预览", "UI preview"); _badge.Accent = Theme.Blue;
-        _stats.Text = T("等待开始路由\n选择目标输出后，点击下方“开始路由”。\n设备状态自动更新。", "Ready to route\nChoose your output, then select Start routing.\nDevice availability updates automatically.");
+        _stats.Text = T("等待开始路由", "Ready to route");
         _routeState.Text = T("共享输出 · 独立音频路径\n界面预览不会连接、采集或播放音频。", "Shared output · Dedicated audio path\nThis preview does not connect, capture, or play audio.");
         _log.Text = T("[预览] 界面已加载\r\n[预览] 输入与输出设备状态已更新\r\n[预览] 选择输出，然后开始路由。", "[Preview] Interface loaded\r\n[Preview] Input and output availability updated\r\n[Preview] Choose your output, then start routing.");
         LayoutCards();
@@ -477,9 +505,14 @@ internal sealed partial class MainForm
         for (int i = 0; i < 20; i++) { Height = 680 + i * 5; Application.DoEvents(); LayoutCards(); }
         int heightOnlyMeasurements = _cards.Sum(c => c.MeasureCount) - before;
         if (heightOnlyMeasurements != 0) throw new InvalidOperationException("Height-only resizing remeasured cards.");
+        Size = new(1024, 1300); Application.DoEvents(); LayoutCards();
+        int topGap = _cards.Min(c => c.Top), bottomGap = _viewport.ClientSize.Height - _cards.Max(c => c.Bottom);
+        if (_viewport.VerticalScroll.Visible || Math.Abs(topGap - bottomGap) > S(24))
+            throw new InvalidOperationException($"A tall window must center a bounded card grid instead of leaving a one-sided gap: viewport={_viewport.ClientSize}, gaps={topGap}/{bottomGap}, cards={string.Join(';', _cards.Select(c => c.Bounds))}.");
         File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(new { Samples = samples, HeightOnlyMeasurements = heightOnlyMeasurements, LayoutPasses = _layoutPasses }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
         Size = original; Application.DoEvents(); LayoutCards();
     }
+    internal void LockSelectorsForPreview() => _phones.Locked = _inputs.Locked = _outputs.Locked = true;
     internal void SwitchPreviewLanguage(string language)
     {
         ChangeLanguage(language);

@@ -1,5 +1,18 @@
 # Changelog
 
+## Microsoft Store 1.4.6.0
+
+- Build from source 0.4.6, including the pause handling, live-status, resize, selector and logging improvements.
+- Set both application and package versions to 1.4.6.0 while preserving the existing Store identity and package data location.
+
+## 0.4.6
+
+- Phone pauses and short prompt sounds are no longer reported as underruns; playback resumes from a clean buffer.
+- Show sample rate, device period and endpoint buffers on the main page, and keep underrun/pause counters in the activity log.
+- Raise the default prebuffer to 25 ms and add drift and render-block size to the activity log.
+- Improve window resizing and live updates: reflow after the drag, keep the status card a fixed height, and avoid large empty areas in taller windows.
+- Keep device selectors readable and dim them while choosing or while routing locks the selection.
+
 ## Microsoft Store 1.4.5.0
 
 - Build from source 0.4.5, including its reconnect, input meter and UI improvements.
