@@ -13,6 +13,7 @@ internal sealed partial class MainForm
     private readonly ToolStripMenuItem _languageMenu = new();
     private readonly ToolStripMenuItem _windowMenu = new();
     private readonly ToolStripMenuItem _preferencesMenu = new();
+    private readonly ToolStripMenuItem _helpMenu = new();
     private readonly ToolStripMenuItem _appearanceMenu = new();
     private readonly ToolStripMenuItem _lightItem = new();
     private readonly ToolStripMenuItem _darkItem = new();
@@ -21,6 +22,9 @@ internal sealed partial class MainForm
     private readonly ToolStripMenuItem _toTrayItem = new();
     private readonly ToolStripMenuItem _exitItem = new();
     private readonly ToolStripMenuItem _dataDirectoryItem = new();
+    private readonly ToolStripMenuItem _checkUpdatesItem = new();
+    private readonly ToolStripMenuItem _rateItem = new();
+    private readonly ToolStripMenuItem _githubItem = new();
     private readonly ToolStripMenuItem _closeToTray = new() { CheckOnClick = true };
     private readonly ContextMenuStrip _trayMenu = new();
     private readonly ToolTip _tips = new() { AutoPopDelay = 12000, InitialDelay = 400 };
@@ -73,12 +77,10 @@ internal sealed partial class MainForm
             combo.SelectedIndexChanged += (_, _) => _tips.SetToolTip(combo, DisplayItem(combo.SelectedItem));
             combo.MouseEnter += (_, _) => _tips.SetToolTip(combo, DisplayItem(combo.SelectedItem));
         }
-        _start.Tag = new LocalizedText("开始路由", "Start routing");
-        _stop.Tag = new LocalizedText("停止路由", "Stop");
-        ((AppButton)_start).Tone = ButtonTone.Primary;
-        _start.AutoSize = _stop.AutoSize = false;
+        ((AppButton)_action).Tone = ButtonTone.Primary;
+        _action.AutoSize = false;
         _footerHint.Font = new("Segoe UI", 9);
-        _footer.Controls.AddRange([_footerHint, _start, _stop]);
+        _footer.Controls.AddRange([_footerHint, _action]);
         _header.SizeChanged += (_, _) => LayoutChrome();
         _footer.SizeChanged += (_, _) => LayoutChrome();
         _header.Paint += (_, e) => { using var pen = new Pen(Theme.Border); e.Graphics.DrawLine(pen, 0, _header.Height - 1, _header.Width, _header.Height - 1); };
@@ -96,6 +98,7 @@ internal sealed partial class MainForm
         MenuText(_languageMenu, "语言", "Language");
         MenuText(_windowMenu, "窗口", "Window");
         MenuText(_preferencesMenu, "偏好", "Preferences");
+        MenuText(_helpMenu, "帮助", "Help");
         MenuText(_appearanceMenu, "外观", "Appearance");
         MenuText(_lightItem, "亮色", "Light"); MenuText(_darkItem, "暗色", "Dark");
         MenuText(_toTrayItem, "收起到托盘", "Minimize to tray");
@@ -103,16 +106,24 @@ internal sealed partial class MainForm
         MenuText(_dataDirectoryItem, "打开数据目录", "Open data folder");
         MenuText(_closeToTray, "关闭窗口时收起到托盘", "Close window to the system tray");
         MenuText(_reconnect, "启动时连接上次的手机", "Connect last phone on launch");
+        MenuText(_checkUpdatesOnStart, "启动时检查更新", "Check for updates on launch");
+        MenuText(_checkUpdatesItem, "检查更新", "Check for updates");
+        MenuText(_rateItem, "去商店评分", "Rate on Microsoft Store");
+        MenuText(_githubItem, "GitHub 项目主页", "GitHub repository");
         _languageMenu.DropDownItems.AddRange([_zhItem, _enItem]);
         _windowMenu.DropDownItems.AddRange([_toTrayItem, new ToolStripSeparator(), _exitItem]);
         _appearanceMenu.DropDownItems.AddRange([_lightItem, _darkItem]);
-        _preferencesMenu.DropDownItems.AddRange([_appearanceMenu, new ToolStripSeparator(), _closeToTray, _reconnect, new ToolStripSeparator(), _dataDirectoryItem]);
+        _preferencesMenu.DropDownItems.AddRange([_appearanceMenu, new ToolStripSeparator(), _closeToTray, _reconnect, _checkUpdatesOnStart, new ToolStripSeparator(), _dataDirectoryItem]);
+        _helpMenu.DropDownItems.AddRange([_checkUpdatesItem, _rateItem, new ToolStripSeparator(), _githubItem]);
         _dataDirectoryItem.Click += (_, _) =>
         {
             if (_preview) return;
             Directory.CreateDirectory(Settings.DirectoryPath);
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Settings.DirectoryPath) { UseShellExecute = true });
         };
+        _checkUpdatesItem.Click += (_, _) => _ = CheckForUpdatesManualAsync();
+        _rateItem.Click += (_, _) => _ = OpenRatingAsync();
+        _githubItem.Click += (_, _) => { if (!_preview) AppFeedbackService.OpenUrl(AppFeedbackService.GitHubRepoUri); };
         _lightItem.Click += (_, _) => ChangeAppearance(false);
         _darkItem.Click += (_, _) => ChangeAppearance(true);
         _zhItem.Click += (_, _) => ChangeLanguage("zh-CN");
@@ -120,7 +131,7 @@ internal sealed partial class MainForm
         _toTrayItem.Click += (_, _) => HideToTray(); _exitItem.Click += (_, _) => RequestExit();
         _badge.Size = new(S(100), S(24));
         var host = new ToolStripControlHost(_badge) { Alignment = ToolStripItemAlignment.Right, AutoSize = false, Size = _badge.Size, Margin = Padding.Empty };
-        _topBar.Items.AddRange([_languageMenu, _windowMenu, _preferencesMenu, host]);
+        _topBar.Items.AddRange([_languageMenu, _windowMenu, _preferencesMenu, _helpMenu, host]);
         MainMenuStrip = _topBar;
     }
     private static void MenuText(ToolStripItem item, string zh, string en) { item.Tag = new LocalizedText(zh, en); item.Text = T(zh, en); }
@@ -135,9 +146,9 @@ internal sealed partial class MainForm
 
     private void BuildCards()
     {
-        var phone = CreateCard("蓝牙音源", "Bluetooth source", "在 Windows 配对手机后，在这里连接。", "Pair your phone in Windows, then connect it here.");
+        var phone = CreateCard("蓝牙音源", "Bluetooth source", "主按钮会自动连接；异常时可手动重连或断开。", "Main button connects automatically; reconnect or disconnect manually if needed.");
         AddField(phone, "手机", "Phone", _phones);
-        Localize(_connect, "连接 / 重连", "Connect / reconnect"); Localize(_disconnect, "断开", "Disconnect");
+        Localize(_connect, "手动连接 / 重连", "Manual connect"); Localize(_disconnect, "断开", "Disconnect");
         Add(phone, MakeFlow(_connect, _disconnect));
         _connectionState.ForeColor = Theme.Muted; _connectionState.Margin = new(0, 4, 0, 0);
         Add(phone, _connectionState);
@@ -242,9 +253,9 @@ internal sealed partial class MainForm
         bool narrowFooter = fw < S(640);
         _shell.RowStyles[3].Height = S(narrowFooter ? 100 : 64);
         int buttonTop = S(narrowFooter ? 48 : 12);
-        _start.SetBounds(fw - S(312), buttonTop, S(158), S(40));
-        _stop.SetBounds(fw - S(144), buttonTop, S(120), S(40));
-        _footerHint.SetBounds(S(24), S(narrowFooter ? 8 : 12), narrowFooter ? fw - S(48) : Math.Max(S(180), fw - S(366)), S(narrowFooter ? 34 : 40));
+        int actionWidth = S(188);
+        _action.SetBounds(fw - S(24) - actionWidth, buttonTop, actionWidth, S(40));
+        _footerHint.SetBounds(S(24), S(narrowFooter ? 8 : 12), narrowFooter ? fw - S(48) : Math.Max(S(180), fw - actionWidth - S(64)), S(narrowFooter ? 34 : 40));
         }
         finally { _layingChrome = false; }
     }
@@ -449,27 +460,70 @@ internal sealed partial class MainForm
         _inputs.Items.Add(_endpoints[0]); _inputs.SelectedIndex = 0;
         _outputs.Items.Add(_endpoints[1]); _outputs.SelectedIndex = 0;
         _binding = false;
-        _connectionState.Text = T("已连接 · 示例手机", "Connected · Example Phone"); _connectionState.ForeColor = Theme.Green;
-        _badge.Text = T("界面预览", "UI preview"); _badge.Accent = Theme.Blue;
+        _connectionState.Text = T("已配对 · 示例手机", "Paired · Example Phone"); _connectionState.ForeColor = Theme.Muted;
+        _badge.Text = T("就绪", "Ready"); _badge.Accent = Theme.Muted;
         _stats.Text = T("等待开始路由", "Ready to route");
         _routeState.Text = T("共享输出 · 独立音频路径\n界面预览不会连接、采集或播放音频。", "Shared output · Dedicated audio path\nThis preview does not connect, capture, or play audio.");
-        _log.Text = T("[预览] 界面已加载\r\n[预览] 输入与输出设备状态已更新\r\n[预览] 选择输出，然后开始路由。", "[Preview] Interface loaded\r\n[Preview] Input and output availability updated\r\n[Preview] Choose your output, then start routing.");
+        _log.Text = T(
+            "[19:42:08] 就绪。选择手机和输出设备后，点击下方主按钮即可自动连接并开始路由。\r\n" +
+            "[19:42:11] 正在连接 示例手机…\r\n" +
+            "[19:42:12] 蓝牙：已连接\r\n" +
+            "[19:42:12] 设备已更新：1 个手机音源，1 个输入，2 个可用输出。\r\n" +
+            "[19:42:13] 路由已启动：示例 A2DP 输入 → 示例输出设备\r\n" +
+            "[19:42:13] 共享低周期 · 48000 Hz · 端点缓冲：输入 480 帧，输出 480 帧\r\n" +
+            "[19:42:18] 音频已发送到目标输出；队列=24.8ms，欠载=0，暂停=0，漂移=+12.4ppm，丢帧=0",
+            "[19:42:08] Ready. Choose your phone and output, then click the main button to connect and route.\r\n" +
+            "[19:42:11] Connecting to Example Phone…\r\n" +
+            "[19:42:12] Bluetooth: Connected\r\n" +
+            "[19:42:12] Devices updated: 1 phone sources, 1 inputs, 2 available outputs.\r\n" +
+            "[19:42:13] Route started: Example A2DP Input → Example Output\r\n" +
+            "[19:42:13] Low-period shared · 48000 Hz · Device buffers: input 480 frames, output 480 frames\r\n" +
+            "[19:42:18] Audio submitted to your output; queue=24.8ms, underruns=0, pauses=0, drift=+12.4ppm, dropped=0");
+        _footerHint.Text = T("点击右侧按钮，自动连接手机并开始音频路由。", "Click the button to connect your phone and start routing.");
+        _meter.Value = 0;
+        _phones.Locked = _inputs.Locked = _outputs.Locked = false;
+        UpdateButtons();
         LayoutCards();
     }
 
-    internal void RenderPreview(string path, bool logs, bool bottom)
+    internal void SetPreviewTitle(string title) => Text = title;
+
+    internal void ApplyLivePreviewState()
+    {
+        if (!_preview) return;
+        _connectionState.Text = T("已连接 · 示例手机", "Connected · Example Phone");
+        _connectionState.ForeColor = Theme.Green;
+        _badge.Text = T("正在路由", "Live");
+        _badge.Accent = Theme.Green;
+        _meter.Value = 620;
+        _stats.Text = T("音频已发送到目标输出", "Audio submitted to your output");
+        _routeState.Text = T(
+            "共享低周期 · 48000 Hz · 预缓冲 25 ms\n端点缓冲：输入 480 帧，输出 480 帧",
+            "Low-period shared · 48000 Hz · 25 ms prebuffer\nDevice buffers: input 480 frames, output 480 frames");
+        _footerHint.Text = T("音频正在发送到所选设备。收起到托盘后仍会继续。", "Audio is going to your chosen device. It keeps playing in the tray.");
+        _action.Text = T("停止路由", "Stop routing");
+        ((AppButton)_action).Tone = ButtonTone.Secondary;
+        _phones.Locked = _inputs.Locked = _outputs.Locked = true;
+        _allInputs.Enabled = _buffer.Enabled = _exclusive.Enabled = false;
+    }
+
+    internal void RenderPreview(string path, bool logs, bool bottom, Size? canvasSize = null)
     {
         SetPage(logs); PerformLayout(); LayoutChrome(); LayoutCards();
         if (!logs && !bottom) _viewport.ScrollToY(0);
         if (bottom && !logs) _viewport.ScrollControlIntoView(_cards[^1]);
         Application.DoEvents();
-        using var bitmap = new Bitmap(Width, Height);
-        DrawToBitmap(bitmap, new Rectangle(0, 0, Width, Height));
-        bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
-        if (_footer.Bottom > ClientSize.Height || _start.Right > _footer.Width) throw new InvalidOperationException("Footer controls are outside the window.");
-        if (_footerHint.Bounds.IntersectsWith(_start.Bounds) || _footerHint.Bounds.IntersectsWith(_stop.Bounds))
-            throw new InvalidOperationException("Footer hint overlaps routing buttons.");
-        if (_preferencesMenu.Bounds.Right > _topBar.Items[^1].Bounds.Left)
+        using var clientBitmap = new Bitmap(Math.Max(1, _shell.Width), Math.Max(1, _shell.Height), System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        _shell.DrawToBitmap(clientBitmap, new Rectangle(0, 0, clientBitmap.Width, clientBitmap.Height));
+        using var windowBitmap = ComposeModernWindowFrame(clientBitmap);
+        using var finalBitmap = canvasSize is Size target
+            ? ComposeStudioCanvas(windowBitmap, target)
+            : ComposeTightFramedShot(windowBitmap);
+        finalBitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        if (_footer.Bottom > ClientSize.Height || _action.Right > _footer.Width) throw new InvalidOperationException("Footer controls are outside the window.");
+        if (_footerHint.Bounds.IntersectsWith(_action.Bounds))
+            throw new InvalidOperationException("Footer hint overlaps routing action button.");
+        if (_helpMenu.Bounds.Right > _topBar.Items[^1].Bounds.Left)
             throw new InvalidOperationException("Top bar controls overlap.");
         if (_subtitle.Top < _title.Bottom || _subtitle.Bounds.IntersectsWith(_routeTab.Bounds) || _subtitle.Bounds.IntersectsWith(_logsTab.Bounds))
             throw new InvalidOperationException("Header text overlaps adjacent controls.");
@@ -478,13 +532,167 @@ internal sealed partial class MainForm
             throw new InvalidOperationException("The final card cannot be scrolled into view.");
         File.WriteAllText(path + ".layout.json", System.Text.Json.JsonSerializer.Serialize(new
         {
-            Language = UiText.Language, Appearance = Theme.Dark ? "dark" : "light", Window = new { Width, Height }, Dpi = DeviceDpi,
+            Language = UiText.Language, Appearance = Theme.Dark ? "dark" : "light", Window = new { Width, Height },
+            Output = new { finalBitmap.Width, finalBitmap.Height }, Dpi = DeviceDpi,
             FooterVisible = _footer.Bottom <= ClientSize.Height,
             VerticalScroll = _viewport.VerticalScroll.Visible,
             Columns = _cards[0].Top == _cards[1].Top ? 2 : 1,
-            StartText = _start.Text, TrayText = _toTrayItem.Text, ExitText = _exitItem.Text,
+            ActionText = _action.Text, TrayText = _toTrayItem.Text, ExitText = _exitItem.Text,
             Cards = _cards.Select(c => new { c.Left, c.Top, c.Width, c.Height })
         }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    private Bitmap ComposeModernWindowFrame(Bitmap client)
+    {
+        int titleHeight = S(34);
+        int radius = S(10);
+        int width = client.Width + 2;
+        int height = titleHeight + client.Height + 2;
+        var bitmap = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bitmap);
+        g.Clear(Color.Transparent);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+        using var clipPath = CreateRoundedRect(new RectangleF(0.5f, 0.5f, width - 1f, height - 1f), radius);
+        g.SetClip(clipPath);
+
+        Color titleBg = Theme.Dark ? Color.FromArgb(25, 25, 25) : Color.White;
+        Color titleInk = Theme.Dark ? Color.FromArgb(232, 232, 232) : Color.FromArgb(32, 32, 32);
+        Color glyphInk = Theme.Dark ? Color.FromArgb(212, 212, 212) : Color.FromArgb(42, 42, 42);
+        Color borderColor = Theme.Dark ? Color.FromArgb(72, 72, 72) : Color.FromArgb(204, 206, 210);
+
+        using (var bgBrush = new SolidBrush(titleBg))
+            g.FillRectangle(bgBrush, 0, 0, width, height);
+
+        // Draw client area below modern flat title bar.
+        g.DrawImageUnscaled(client, 1, titleHeight + 1);
+
+        // App icon (16 px) + title text on left of title bar.
+        int iconSize = S(16);
+        int iconX = S(14);
+        int iconY = 1 + (titleHeight - iconSize) / 2;
+        if (_mark.Image is not null)
+            g.DrawImage(_mark.Image, new Rectangle(iconX, iconY, iconSize, iconSize));
+
+        using var titleFont = new Font("Segoe UI", 9f, FontStyle.Regular);
+        var titleRect = new Rectangle(iconX + iconSize + S(10), 1, Math.Max(40, width - S(190)), titleHeight);
+        TextRenderer.DrawText(g, Text, titleFont, titleRect, titleInk, titleBg,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+
+        // Modern Windows 11 crisp 1px vector caption glyphs (minimize, maximize, close).
+        int btnW = S(46);
+        int glyph = S(10);
+        int cy = 1 + titleHeight / 2;
+        using var glyphPen = new Pen(glyphInk, Math.Max(1f, DeviceDpi / 96f));
+        int minCx = width - 1 - btnW * 3 + btnW / 2;
+        int maxCx = width - 1 - btnW * 2 + btnW / 2;
+        int closeCx = width - 1 - btnW + btnW / 2;
+
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+        g.DrawLine(glyphPen, minCx - glyph / 2, cy, minCx + glyph / 2, cy);
+        g.DrawRectangle(glyphPen, maxCx - glyph / 2, cy - glyph / 2, glyph - 1, glyph - 1);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        int half = glyph / 2;
+        g.DrawLine(glyphPen, closeCx - half, cy - half, closeCx + half, cy + half);
+        g.DrawLine(glyphPen, closeCx + half, cy - half, closeCx - half, cy + half);
+
+        g.ResetClip();
+        using var borderPen = new Pen(borderColor, 1f);
+        g.DrawPath(borderPen, clipPath);
+        return bitmap;
+    }
+
+    private Bitmap ComposeTightFramedShot(Bitmap window)
+    {
+        int padX = S(22), padTop = S(16), padBottom = S(30);
+        int radius = S(10);
+        var canvas = new Bitmap(window.Width + padX * 2, window.Height + padTop + padBottom, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(canvas);
+        g.Clear(Color.Transparent);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        DrawSoftWindowShadow(g, new RectangleF(padX, padTop, window.Width, window.Height), radius, Theme.Dark ? 1.25f : 1.0f);
+        g.DrawImageUnscaled(window, padX, padTop);
+        return canvas;
+    }
+
+    private Bitmap ComposeStudioCanvas(Bitmap window, Size target)
+    {
+        var canvas = new Bitmap(target.Width, target.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(canvas);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+
+        // Opaque minimalist monochrome studio gradient matching the app's visual identity.
+        Color topLeft = Theme.Dark ? Color.FromArgb(20, 21, 24) : Color.FromArgb(245, 246, 248);
+        Color bottomRight = Theme.Dark ? Color.FromArgb(10, 11, 13) : Color.FromArgb(228, 231, 236);
+        using (var bgBrush = new System.Drawing.Drawing2D.LinearGradientBrush(
+            new Rectangle(0, 0, target.Width, target.Height), topLeft, bottomRight, 135f))
+        {
+            g.FillRectangle(bgBrush, 0, 0, target.Width, target.Height);
+        }
+
+        // Subtle radial studio ambient glow centered behind the floating window.
+        using (var glowPath = new System.Drawing.Drawing2D.GraphicsPath())
+        {
+            glowPath.AddEllipse(-target.Width * 0.1f, -target.Height * 0.1f, target.Width * 1.2f, target.Height * 1.2f);
+            using var glow = new System.Drawing.Drawing2D.PathGradientBrush(glowPath)
+            {
+                CenterColor = Theme.Dark ? Color.FromArgb(36, 255, 255, 255) : Color.FromArgb(120, 255, 255, 255),
+                SurroundColors = [Color.Transparent]
+            };
+            g.FillEllipse(glow, -target.Width * 0.1f, -target.Height * 0.1f, target.Width * 1.2f, target.Height * 1.2f);
+        }
+
+        // Fit floating window cleanly with generous studio breathing room (top-weighted slightly per Store guidelines).
+        float maxW = target.Width * 0.80f;
+        float maxH = target.Height * 0.84f;
+        float scale = Math.Min(maxW / window.Width, maxH / window.Height);
+        scale = Math.Min(scale, 1.45f);
+        int drawW = (int)Math.Round(window.Width * scale);
+        int drawH = (int)Math.Round(window.Height * scale);
+        int drawX = (target.Width - drawW) / 2;
+        int drawY = (int)Math.Round((target.Height - drawH) * 0.48f);
+
+        float scaledRadius = S(10) * scale;
+        DrawSoftWindowShadow(g, new RectangleF(drawX, drawY, drawW, drawH), scaledRadius, Theme.Dark ? 1.5f : 1.0f);
+        g.DrawImage(window, new Rectangle(drawX, drawY, drawW, drawH));
+
+        // Flatten alpha channel to 255 everywhere so Store uploads are strictly opaque PNGs.
+        var opaque = new Bitmap(target.Width, target.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+        using (var og = Graphics.FromImage(opaque)) og.DrawImageUnscaled(canvas, 0, 0);
+        canvas.Dispose();
+        return opaque;
+    }
+
+    private static void DrawSoftWindowShadow(Graphics g, RectangleF rect, float radius, float intensity)
+    {
+        for (int i = 18; i >= 1; i--)
+        {
+            float spread = i * 1.35f;
+            float offsetY = i * 0.55f;
+            int alpha = Math.Clamp((int)Math.Round((19 - i) * 0.95f * intensity), 1, 28);
+            var shadowRect = new RectangleF(rect.X - spread * 0.7f, rect.Y + offsetY - spread * 0.35f,
+                rect.Width + spread * 1.4f, rect.Height + spread * 1.25f);
+            using var path = CreateRoundedRect(shadowRect, radius + spread * 0.5f);
+            using var brush = new SolidBrush(Color.FromArgb(alpha, 0, 0, 0));
+            g.FillPath(brush, path);
+        }
+    }
+
+    private static System.Drawing.Drawing2D.GraphicsPath CreateRoundedRect(RectangleF bounds, float radius)
+    {
+        float d = Math.Min(radius * 2f, Math.Min(bounds.Width, bounds.Height));
+        var path = new System.Drawing.Drawing2D.GraphicsPath();
+        path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+        path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+        path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+        path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
     }
     internal void CheckPreviewResize(string path)
     {

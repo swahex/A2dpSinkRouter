@@ -17,6 +17,11 @@ internal sealed class BluetoothService : IAsyncDisposable
         add => _controller.Diagnostic += value;
         remove => _controller.Diagnostic -= value;
     }
+    public event Action<string, int, int>? AttemptChanged
+    {
+        add => _controller.AttemptChanged += value;
+        remove => _controller.AttemptChanged -= value;
+    }
     public event Action<string, string>? StateChanged
     {
         add => _controller.StateChanged += value;
@@ -69,12 +74,19 @@ internal sealed class BluetoothService : IAsyncDisposable
         public async Task OpenAsync(CancellationToken cancellation)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-            timeout.CancelAfter(TimeSpan.FromSeconds(25));
-            await _connection.StartAsync().AsTask(timeout.Token);
-            var result = await _connection.OpenAsync().AsTask(timeout.Token);
-            cancellation.ThrowIfCancellationRequested();
-            if (result.Status != AudioPlaybackConnectionOpenResultStatus.Success)
-                throw new PlaybackOpenException(result.Status.ToString(), result.ExtendedError, State);
+            timeout.CancelAfter(TimeSpan.FromSeconds(12));
+            try
+            {
+                await _connection.StartAsync().AsTask(timeout.Token);
+                var result = await _connection.OpenAsync().AsTask(timeout.Token);
+                cancellation.ThrowIfCancellationRequested();
+                if (result.Status != AudioPlaybackConnectionOpenResultStatus.Success)
+                    throw new PlaybackOpenException(result.Status.ToString(), result.ExtendedError, State);
+            }
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+            {
+                throw new PlaybackOpenException("RequestTimedOut", null, State);
+            }
         }
         public void Dispose()
         {

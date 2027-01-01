@@ -16,15 +16,15 @@ internal sealed partial class MainForm : Form
     private readonly DeviceComboBox _phones = MakeCombo();
     private readonly DeviceComboBox _inputs = MakeCombo();
     private readonly DeviceComboBox _outputs = MakeCombo();
-    private readonly Button _connect = MakeButton("连接 / 重新连接");
-    private readonly Button _disconnect = MakeButton("断开手机");
+    private readonly Button _connect = MakeButton("手动连接 / 重连");
+    private readonly Button _disconnect = MakeButton("断开");
     private readonly Button _refresh = MakeButton("刷新设备");
-    private readonly Button _start = MakeButton("开始路由");
-    private readonly Button _stop = MakeButton("停止路由");
-    private readonly CheckBox _allInputs = new() { Text = "显示其他输入设备", AutoSize = true };
+    private readonly Button _action = MakeButton("连接并开始路由");
+    private readonly CheckBox _allInputs = new ThemedCheckBox { Text = "显示其他输入设备" };
     private readonly ToolStripMenuItem _reconnect = new() { CheckOnClick = true };
-    private readonly CheckBox _mute = new() { Text = "静音", AutoSize = true };
-    private readonly CheckBox _exclusive = new() { Text = "独占输出（运行时占用此设备）", AutoSize = true };
+    private readonly ToolStripMenuItem _checkUpdatesOnStart = new() { CheckOnClick = true };
+    private readonly CheckBox _mute = new ThemedCheckBox { Text = "静音" };
+    private readonly CheckBox _exclusive = new ThemedCheckBox { Text = "独占输出（运行时占用此设备）" };
     private readonly NumericUpDown _buffer = new() { Minimum = 5, Maximum = 100, Value = 25, Width = 75 };
     private readonly VolumeSlider _volume = new();
     private readonly Label _volumeText = new() { AutoSize = true, Text = "100%", Padding = new(0, 6, 12, 0) };
@@ -33,8 +33,8 @@ internal sealed partial class MainForm : Form
     private readonly Label _stats = MakeLabel("等待开始路由");
     private readonly LevelMeter _meter = new();
     private readonly LogView _log = new();
-    private readonly CheckBox _logWrap = new() { AutoSize = true };
-    private readonly CheckBox _logFollow = new() { AutoSize = true, Checked = true };
+    private readonly CheckBox _logWrap = new ThemedCheckBox();
+    private readonly CheckBox _logFollow = new ThemedCheckBox { Checked = true };
     private readonly NotifyIcon _tray;
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 250 };
     private readonly System.Windows.Forms.Timer _meterTimer = new() { Interval = 16 };
@@ -45,6 +45,7 @@ internal sealed partial class MainForm : Form
     private string? _sourceId;
     private string? _lastRouteError;
     private Task _operation = Task.CompletedTask;
+    private Task _updateCheck = Task.CompletedTask;
     private DateTime _lastTelemetry = DateTime.MinValue;
     private long _loggedUnderruns, _loggedPauses;
     // Current log plus one rotated file keeps the data folder under about 2 MB.
@@ -58,6 +59,8 @@ internal sealed partial class MainForm : Form
     private readonly bool _preview;
     private bool _exitRequested;
     private CancellationTokenSource? _connectCancellation;
+    private int _connectAttempt, _connectMaxAttempts = ConnectionController.DefaultMaxAttempts;
+    private bool _routeStreamedAudio, _reviewPromptShownThisSession, _checkingUpdates;
     private readonly Dictionary<string, string> _lastBluetoothStates = new();
 
     public MainForm(bool preview = false, string? previewLanguage = null)
@@ -66,6 +69,11 @@ internal sealed partial class MainForm : Form
         string? loadError = null;
         try { _settings = preview ? new Settings() : Settings.Load(); }
         catch (Exception ex) { _settings = new(); loadError = ex.Message; }
+        if (!preview && _settings.FirstSeenUtc is null)
+        {
+            _settings.FirstSeenUtc = DateTime.UtcNow;
+            try { _settings.Save(); } catch { }
+        }
         UiText.Language = previewLanguage ?? _settings.Language;
         Theme.Dark = _settings.Appearance == "dark";
         Text = $"A2DP Sink Router {typeof(MainForm).Assembly.GetName().Version?.ToString(3)}";
@@ -81,6 +89,7 @@ internal sealed partial class MainForm : Form
         BuildLayout();
         _allInputs.Checked = _settings.ShowAllInputs;
         _reconnect.Checked = _settings.ReconnectOnStart;
+        _checkUpdatesOnStart.Checked = _settings.CheckUpdatesOnStart;
         _buffer.Value = _settings.BufferMs;
         _volume.Value = _settings.Volume;
         _mute.Checked = _settings.Muted;
@@ -88,13 +97,17 @@ internal sealed partial class MainForm : Form
         _closeToTray.Checked = _settings.CloseToTray;
         UpdateVolume();
         AddMenu("打开控制面板", "Open control panel", (_, _) => ShowPanel());
-        AddMenu("停止路由 / 取消等待", "Stop route / cancel waiting", (_, _) => BeginOperation(StopRouteAsync));
+        AddMenu("停止路由 / 取消等待", "Stop route / cancel waiting", (_, _) =>
+        {
+            if (_connectCancellation is not null) { _connectCancellation.Cancel(); return; }
+            BeginOperation(() => StopRouteAsync(promptReview: true));
+        });
         AddMenu("蓝牙设置", "Bluetooth settings", (_, _) => OpenBluetoothSettings());
         _trayMenu.Items.Add(new ToolStripSeparator());
         AddMenu("退出", "Exit", (_, _) => RequestExit());
         _tray = new NotifyIcon { Icon = Icon, Text = "A2DP Sink Router", ContextMenuStrip = _trayMenu, Visible = !preview };
         _tray.DoubleClick += (_, _) => ShowPanel();
-        _connect.Click += (_, _) => BeginOperation(ConnectAsync);
+        _connect.Click += (_, _) => BeginOperation(ConnectOnlyAsync);
         _disconnect.Click += (_, _) =>
         {
             if (_connectCancellation is not null) { _connectCancellation.Cancel(); return; }
@@ -106,14 +119,22 @@ internal sealed partial class MainForm : Form
             });
         };
         _refresh.Click += (_, _) => BeginOperation(RefreshDevicesAsync);
-        _start.Click += (_, _) => BeginOperation(StartRouteAsync);
-        _stop.Click += (_, _) => BeginOperation(StopRouteAsync);
+        _action.Click += (_, _) =>
+        {
+            if (_connectCancellation is not null) { _connectCancellation.Cancel(); return; }
+            if (_router.Status.Running || _routeStart.Requested is not null)
+                BeginOperation(() => StopRouteAsync(promptReview: true));
+            else
+                BeginOperation(ConnectAndStartRouteAsync);
+        };
         _phones.SelectedIndexChanged += (_, _) => SourceChanged();
-        _allInputs.CheckedChanged += (_, _) => { if (!_binding) BindInputs((_inputs.SelectedItem as AudioEndpoint)?.Id); };
+        _inputs.SelectedIndexChanged += (_, _) => { if (!_binding && !_closing) UpdateButtons(); };
+        _allInputs.CheckedChanged += (_, _) => { if (!_binding) { BindInputs((_inputs.SelectedItem as AudioEndpoint)?.Id); UpdateButtons(); } };
         _volume.ValueChanged += (_, _) => UpdateVolume();
         _mute.CheckedChanged += (_, _) => UpdateVolume();
         _closeToTray.CheckedChanged += (_, _) => SaveSelections();
         _reconnect.CheckedChanged += (_, _) => SaveSelections();
+        _checkUpdatesOnStart.CheckedChanged += (_, _) => SaveSelections();
         _bluetooth.StateChanged += (id, state) =>
         {
             if (_closing || !IsHandleCreated) return;
@@ -128,7 +149,25 @@ internal sealed partial class MainForm : Form
                         _lastBluetoothStates[id] = current;
                         Log(F("蓝牙：{0}", "Bluetooth: {0}", Connection(current)));
                     }
-                    UpdateConnectionState(); _nextEndpointCheck = DateTime.MinValue;
+                    UpdateConnectionState();
+                    UpdateButtons();
+                    _nextEndpointCheck = DateTime.MinValue;
+                });
+            }
+            catch (InvalidOperationException) { }
+        };
+        _bluetooth.AttemptChanged += (_, attempt, maxAttempts) =>
+        {
+            if (_closing || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke(() =>
+                {
+                    if (_closing) return;
+                    _connectAttempt = attempt;
+                    _connectMaxAttempts = maxAttempts;
+                    UpdateConnectionState();
+                    UpdateStatus();
                 });
             }
             catch (InvalidOperationException) { }
@@ -169,12 +208,13 @@ internal sealed partial class MainForm : Form
             BeginOperation(async () =>
             {
                 await RefreshDevicesAsync();
-                if (_reconnect.Checked && _phones.SelectedItem is BluetoothSource) await ConnectAsync();
+                if (_reconnect.Checked && _phones.SelectedItem is BluetoothSource) await ConnectOnlyAsync();
             });
+            _updateCheck = CheckForUpdatesOnStartupAsync();
         };
         ApplyLanguage();
         ApplyAppearance();
-        Log(T("就绪。连接手机，选择输入和输出，点击开始路由。", "Ready. Connect your phone, choose input and output, then start the route."));
+        Log(T("就绪。选择手机和输出设备后，点击下方主按钮即可自动连接并开始路由。", "Ready. Choose your phone and output, then click the main button to connect and route."));
         if (loadError is not null) Log(F("配置读取失败，已使用默认值：{0}", "Could not load settings; using defaults: {0}", loadError));
         UpdateButtons();
     }
@@ -332,22 +372,80 @@ internal sealed partial class MainForm : Form
         BindInputs(route?.InputId);
         _outputs.SelectedItem = _outputs.Items.Cast<AudioEndpoint>().FirstOrDefault(e => e.Id == route?.OutputId);
         UpdateConnectionState();
+        UpdateButtons();
     }
 
-    private async Task ConnectAsync()
+    private bool ShouldAutoConnectBeforeRoute()
+    {
+        if (_phones.SelectedItem is not BluetoothSource phone) return false;
+        if (_inputs.SelectedItem is AudioEndpoint input && !input.IsA2dp) return false;
+        if (_preview) return true;
+        return _bluetooth.State(phone.Id) != "已连接";
+    }
+
+    private async Task ConnectPhoneCoreAsync(BluetoothSource phone, CancellationToken cancellation)
+    {
+        Log(F("正在连接 {0}…", "Connecting to {0}…", phone.Name));
+        _connectAttempt = 1;
+        _connectMaxAttempts = ConnectionController.DefaultMaxAttempts;
+        UpdateButtons();
+        await _bluetooth.ConnectAsync(phone, cancellation);
+        if (_closing) return;
+        await RefreshDevicesAsync();
+        _nextEndpointCheck = DateTime.MinValue;
+    }
+
+    private async Task ConnectOnlyAsync()
     {
         var phone = _phones.SelectedItem as BluetoothSource ?? throw new InvalidOperationException(T("请先选择已配对的手机。", "Select a paired phone first."));
         SaveSelections();
         await StopRouteAsync();
-        Log(F("正在连接 {0}…", "Connecting to {0}…", phone.Name));
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        _connectCancellation = cancellation; UpdateButtons();
-        try { await _bluetooth.ConnectAsync(phone, cancellation.Token); }
-        finally { _connectCancellation = null; if (!_closing) UpdateButtons(); }
+        _connectCancellation = cancellation;
+        UpdateButtons();
+        try { await ConnectPhoneCoreAsync(phone, cancellation.Token); }
+        finally { _connectCancellation = null; _connectAttempt = 0; if (!_closing) { UpdateButtons(); UpdateStatus(); } }
         if (_closing) return;
-        await RefreshDevicesAsync();
-        _nextEndpointCheck = DateTime.MinValue;
-        Log(T("手机已连接。点击开始路由，再在手机播放音频即可。", "Phone connected. Start the route, then play audio on your phone."));
+        Log(T("手机已连接。点击主按钮开始路由，再在手机播放音频即可。", "Phone connected. Click the main button to start routing, then play audio on your phone."));
+    }
+
+    private async Task ConnectAndStartRouteAsync()
+    {
+        if (_outputs.SelectedItem is not AudioEndpoint && SavedEndpointId(false) is null)
+            throw new InvalidOperationException(T("请选择目标输出设备。", "Select an output device."));
+
+        if (ShouldAutoConnectBeforeRoute())
+        {
+            var phone = _phones.SelectedItem as BluetoothSource
+                ?? throw new InvalidOperationException(T("请先选择已配对的手机。", "Select a paired phone first."));
+            SaveSelections();
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            _connectCancellation = cancellation;
+            UpdateButtons();
+            try
+            {
+                await ConnectPhoneCoreAsync(phone, cancellation.Token);
+                if (_closing) return;
+                // Wait briefly for Windows to expose the phone's A2DP capture endpoint if not matched immediately.
+                for (int i = 0; i < 5 && _inputs.SelectedItem is null && SavedEndpointId(true) is null && !_closing; i++)
+                {
+                    await Task.Delay(300, cancellation.Token);
+                    ApplyEndpointSnapshot(await ScanEndpointsAsync());
+                }
+            }
+            finally { _connectCancellation = null; _connectAttempt = 0; if (!_closing) { UpdateButtons(); UpdateStatus(); } }
+            if (_closing) return;
+            if (_inputs.SelectedItem is null && SavedEndpointId(true) is null)
+            {
+                string hint = T(
+                    "手机已连接，但未能自动匹配 A2DP 输入。请在“音频路径”中手动选择输入设备，然后再次点击开始路由。",
+                    "Phone connected, but no A2DP input matched automatically. Select the input in Audio path, then start routing again.");
+                Log(hint);
+                MessageBox.Show(this, hint, T("需要选择输入设备", "Input selection required"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+        }
+        await StartRouteAsync();
     }
 
     private async Task StartRouteAsync()
@@ -390,6 +488,7 @@ internal sealed partial class MainForm : Form
         catch { _routeStart.Cancel(); _waitingMessage = null; throw; }
         if (!_routeStart.Complete(request)) { await _router.StopAsync(); return; }
         _waitingMessage = null;
+        _routeStreamedAudio = false;
         var input = _endpoints.First(e => e.Id == request.InputId);
         var output = _endpoints.First(e => e.Id == request.OutputId);
         Log(F("路由已启动：{0} → {1}", "Route started: {0} → {1}", input.Name, output.Name));
@@ -404,15 +503,18 @@ internal sealed partial class MainForm : Form
         }
         _lastTelemetry = DateTime.MinValue;
     }
-    private async Task StopRouteAsync()
+    private async Task StopRouteAsync(bool promptReview = false)
     {
         bool wasWaiting = _routeStart.Requested is not null;
         _routeStart.Cancel(); _waitingMessage = null;
         if (wasWaiting) Log(T("等待已取消，不会自动开始路由。", "Waiting cancelled. The route will not start automatically."));
         bool wasRunning = _router.Status.Running;
+        bool streamedAudio = _routeStreamedAudio;
+        _routeStreamedAudio = false;
         if (wasRunning) Log(T("停止前统计：", "Final statistics: ") + DescribeTelemetry(_router.Status));
         await _router.StopAsync();
         if (wasRunning) Log(T("路由已停止，手机仍保持连接。", "Route stopped. Your phone remains connected."));
+        if (promptReview && wasRunning && streamedAudio) TryShowReviewPrompt();
     }
 
     private void SaveSelections()
@@ -424,6 +526,7 @@ internal sealed partial class MainForm : Form
         if (_sourceId is not null) _settings.LastBluetoothId = _sourceId;
         _settings.BufferMs = (int)_buffer.Value; _settings.Volume = _volume.Value;
         _settings.Muted = _mute.Checked; _settings.ReconnectOnStart = _reconnect.Checked;
+        _settings.CheckUpdatesOnStart = _checkUpdatesOnStart.Checked;
         _settings.ShowAllInputs = _allInputs.Checked;
         _settings.ExclusiveOutput = _exclusive.Checked;
         _settings.Language = UiText.Language; _settings.CloseToTray = _closeToTray.Checked;
@@ -439,22 +542,45 @@ internal sealed partial class MainForm : Form
     }
     private void UpdateConnectionState()
     {
-        string? state = _phones.SelectedItem is BluetoothSource p ? _preview ? "已连接" : _bluetooth.State(p.Id) : null;
+        if (_preview)
+        {
+            _connectionState.Text = T("已配对 · 示例手机", "Paired · Example Phone");
+            _connectionState.ForeColor = Theme.Muted;
+            return;
+        }
+        string? state = _phones.SelectedItem is BluetoothSource p ? _bluetooth.State(p.Id) : null;
         _connectionState.Text = state is null ? T("尚未选择手机", "No phone selected") : Connection(state);
         _connectionState.ForeColor = state == "已连接" ? Theme.Green : Theme.Muted;
     }
     private void UpdateStatus()
     {
         var state = _router.Status;
-        SetStatusText(_routeState, _routeStart.Requested is not null ? _waitingMessage ?? T("正在检查设备…", "Checking devices…") : Engine(state.Description));
-        SetStatusText(_stats, DescribeFlow(state));
-        _badge.Text = _busy ? T("处理中", "Working") : _routeStart.Requested is not null ? T("等待音频", "Waiting")
+        bool connecting = _connectCancellation is not null;
+        SetStatusText(_routeState, connecting
+            ? (_connectAttempt > 1
+                ? F("正在尝试重新连接蓝牙（第 {0}/{1} 次）…", "Retrying Bluetooth connection ({0}/{1})…", _connectAttempt, _connectMaxAttempts)
+                : T("正在连接手机蓝牙…", "Connecting to phone Bluetooth…"))
+            : _routeStart.Requested is not null ? _waitingMessage ?? T("正在检查设备…", "Checking devices…") : Engine(state.Description));
+        SetStatusText(_stats, connecting ? T("正在建立蓝牙连接", "Establishing Bluetooth link") : DescribeFlow(state));
+        _badge.Text = connecting ? T("连接中", "Connecting") : _busy ? T("处理中", "Working") : _routeStart.Requested is not null ? T("等待音频", "Waiting")
             : state.Running ? T("正在路由", "Live") : state.Error is not null ? T("需处理", "Attention") : T("就绪", "Ready");
-        _badge.Accent = state.Error is not null && _routeStart.Requested is null ? Theme.Red : state.Running ? Theme.Green : _busy || _routeStart.Requested is not null ? Theme.Blue : Theme.Muted;
-        _footerHint.Text = _routeStart.Requested is not null ? _waitingMessage : state.Running ? T("音频正在发送到所选设备。收起到托盘后仍会继续。", "Audio is going to your chosen device. It keeps playing in the tray.")
-            : T("选择输入和输出，开始你的专属音频路径。", "Choose an input and output to start your audio route.");
+        _badge.Accent = state.Error is not null && _routeStart.Requested is null && !connecting ? Theme.Red : state.Running ? Theme.Green : _busy || _routeStart.Requested is not null || connecting ? Theme.Blue : Theme.Muted;
+        _footerHint.Text = connecting
+            ? (_connectAttempt > 1
+                ? F("蓝牙连接遇到瞬态异常，正在自动重试（第 {0}/{1} 次）…", "Bluetooth connection hit a transient issue; retrying ({0}/{1})…", _connectAttempt, _connectMaxAttempts)
+                : T("正在连接手机蓝牙，可随时取消。", "Connecting to your phone. You can cancel anytime."))
+            : _routeStart.Requested is not null ? _waitingMessage
+            : state.Running ? T("音频正在发送到所选设备。收起到托盘后仍会继续。", "Audio is going to your chosen device. It keeps playing in the tray.")
+            : ShouldAutoConnectBeforeRoute()
+                ? T("点击右侧按钮，自动连接手机并开始音频路由。", "Click the button to connect your phone and start routing.")
+                : T("选择输入和输出，开始你的专属音频路径。", "Choose an input and output to start your audio route.");
         if (state.Running)
         {
+            if (!_routeStreamedAudio && state.OutputSignalFrames > 0)
+            {
+                _routeStreamedAudio = true;
+                if (!_preview) { _settings.SuccessfulRouteCount++; SaveSelections(); }
+            }
             // Log underruns/pauses as they happen; otherwise 5 s while active and
             // 60 s while the phone is paused to keep the file small.
             bool reset = state.Underruns < _loggedUnderruns || state.IdleGaps < _loggedPauses;
@@ -501,16 +627,209 @@ internal sealed partial class MainForm : Form
     {
         bool running = _router.Status.Running;
         bool waiting = _routeStart.Requested is not null;
-        _connect.Enabled = _refresh.Enabled = !_busy;
-        _disconnect.Enabled = !_closing && (!_busy || _connectCancellation is not null);
-        _disconnect.Text = _connectCancellation is not null ? T("取消连接", "Cancel connection") : T("断开", "Disconnect");
-        _start.Enabled = !_busy && !running && !waiting; _stop.Enabled = !_busy && (running || waiting);
-        _stop.Text = waiting ? T("取消等待", "Cancel waiting") : T("停止路由", "Stop");
-        bool locked = _busy || running || waiting;
+        bool connecting = _connectCancellation is not null;
+        _connect.Enabled = _refresh.Enabled = !_busy && !running && !waiting;
+        _disconnect.Enabled = !_closing && (!_busy || connecting);
+        _disconnect.Text = connecting ? T("取消连接", "Cancel") : T("断开", "Disconnect");
+
+        var actionButton = (AppButton)_action;
+        if (connecting)
+        {
+            _action.Enabled = !_closing;
+            _action.Text = _connectAttempt > 1
+                ? F("取消连接 ({0}/{1})", "Cancel ({0}/{1})", _connectAttempt, _connectMaxAttempts)
+                : T("取消连接", "Cancel connection");
+            actionButton.Tone = ButtonTone.Secondary;
+        }
+        else if (waiting)
+        {
+            _action.Enabled = !_busy && !_closing;
+            _action.Text = T("取消等待", "Cancel waiting");
+            actionButton.Tone = ButtonTone.Secondary;
+        }
+        else if (running)
+        {
+            _action.Enabled = !_busy && !_closing;
+            _action.Text = T("停止路由", "Stop routing");
+            actionButton.Tone = ButtonTone.Secondary;
+        }
+        else
+        {
+            _action.Enabled = !_busy && !_closing;
+            _action.Text = ShouldAutoConnectBeforeRoute()
+                ? T("连接并开始路由", "Connect & route")
+                : T("开始路由", "Start routing");
+            actionButton.Tone = ButtonTone.Primary;
+        }
+
+        _action.AccessibleName = _action.Text;
+        bool locked = _busy || running || waiting || connecting;
         _phones.Locked = _inputs.Locked = _outputs.Locked = locked;
         _allInputs.Enabled = _buffer.Enabled = !locked;
         _exclusive.Enabled = !locked;
         _toTrayItem.Enabled = !_closing; _exitItem.Enabled = !_closing;
+        _checkUpdatesItem.Enabled = !_closing && !_checkingUpdates;
+    }
+
+    private async Task CheckForUpdatesOnStartupAsync()
+    {
+        if (_preview || _closing || !AppFeedbackService.ShouldCheckUpdateAutomatically(_settings, DateTime.UtcNow)) return;
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3), _lifetime.Token);
+            if (_closing) return;
+            nint handle = IsHandleCreated ? Handle : 0;
+            var result = await AppFeedbackService.CheckForUpdateAsync(handle, _lifetime.Token);
+            if (_closing) return;
+            _settings.LastUpdateCheckUtc = DateTime.UtcNow;
+            SaveSelections();
+            if (result.Status == UpdateCheckStatus.UpdateAvailable)
+            {
+                Log(result.IsStore
+                    ? T("检查更新：Microsoft Store 有可用更新。", "Update check: an update is available on Microsoft Store.")
+                    : F("检查更新：发现新版本 {0}（当前 {1}）。", "Update check: version {0} is available (current {1}).", result.LatestVersion, AppFeedbackService.DisplayVersion));
+                if (AppFeedbackService.ShouldNotifyAutomaticUpdate(_settings, result) && Visible && WindowState != FormWindowState.Minimized)
+                    ShowUpdateResultDialog(result, manual: false);
+            }
+            else if (result.Status == UpdateCheckStatus.Failed)
+            {
+                Log(F("自动检查更新跳过：{0}", "Automatic update check skipped: {0}", result.Error));
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task CheckForUpdatesManualAsync()
+    {
+        if (_preview || _closing || _checkingUpdates) return;
+        _checkingUpdates = true;
+        UpdateButtons();
+        Log(T("正在检查更新…", "Checking for updates…"));
+        try
+        {
+            var result = await AppFeedbackService.CheckForUpdateAsync(IsHandleCreated ? Handle : 0, _lifetime.Token);
+            if (_closing) return;
+            _settings.LastUpdateCheckUtc = DateTime.UtcNow;
+            SaveSelections();
+            if (result.Status == UpdateCheckStatus.UpdateAvailable)
+                Log(result.IsStore
+                    ? T("检查更新：Microsoft Store 有可用更新。", "Update check: an update is available on Microsoft Store.")
+                    : F("检查更新：发现新版本 {0}（当前 {1}）。", "Update check: version {0} is available (current {1}).", result.LatestVersion, AppFeedbackService.DisplayVersion));
+            else if (result.Status == UpdateCheckStatus.UpToDate)
+                Log(F("检查更新：当前已是最新版本 ({0})。", "Update check: already up to date ({0}).", AppFeedbackService.DisplayVersion));
+            else
+                Log(F("检查更新失败：{0}", "Update check failed: {0}", result.Error));
+            ShowUpdateResultDialog(result, manual: true);
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            _checkingUpdates = false;
+            if (!_closing) UpdateButtons();
+        }
+    }
+
+    private void ShowUpdateResultDialog(UpdateCheckResult result, bool manual)
+    {
+        if (_closing) return;
+        string title = T("更新检查", "Software update");
+        if (result.Status == UpdateCheckStatus.UpdateAvailable)
+        {
+            string heading = result.IsStore
+                ? T("Microsoft Store 有可用更新", "Update available on Microsoft Store")
+                : F("发现新版本 {0}", "Version {0} is available", result.LatestVersion);
+            string body = result.IsStore
+                ? F("当前版本为 {0}。前往 Microsoft Store 即可获取最新更新。", "You are running {0}. Open Microsoft Store to install the latest update.", AppFeedbackService.DisplayVersion)
+                : F("当前版本为 {0}，最新绿色版为 {1}。是否前往 GitHub 发布页查看并下载？", "You are running {0}; portable version {1} is now available. Open the GitHub release page?", AppFeedbackService.DisplayVersion, result.LatestVersion);
+            var actions = new List<PromptAction>
+            {
+                new("open", result.IsStore ? T("前往商店更新", "Open Store") : T("前往下载", "Open release page"), ButtonTone.Primary, IsDefault: true),
+                new("later", T("稍后", "Later"), ButtonTone.Secondary, IsCancel: true)
+            };
+            if (!result.IsStore && !string.IsNullOrWhiteSpace(result.LatestVersion))
+                actions.Add(new("skip", T("忽略此版本", "Skip this version"), ButtonTone.Quiet));
+            string? choice = PromptDialog.ShowPrompt(this, title, heading, body, actions.ToArray());
+            if (choice == "open")
+            {
+                string primary = result.ActionUrl ?? (result.IsStore ? AppFeedbackService.StoreProductUri : AppFeedbackService.GitHubLatestWebUri);
+                string fallback = result.IsStore ? AppFeedbackService.StoreWebUri : AppFeedbackService.GitHubLatestWebUri;
+                AppFeedbackService.OpenUrlWithFallback(primary, fallback);
+            }
+            else if (choice == "skip" && !string.IsNullOrWhiteSpace(result.LatestVersion))
+            {
+                _settings.IgnoredUpdateVersion = result.LatestVersion;
+                SaveSelections();
+            }
+            return;
+        }
+        if (!manual) return;
+        if (result.Status == UpdateCheckStatus.UpToDate)
+        {
+            PromptDialog.ShowPrompt(this, title,
+                T("当前已是最新版本", "You're up to date"),
+                F("当前运行版本为 {0}，暂未发现更新。", "You are running version {0}, which is the latest available release.", AppFeedbackService.DisplayVersion),
+                new PromptAction("ok", T("确定", "OK"), ButtonTone.Primary, IsDefault: true, IsCancel: true));
+            return;
+        }
+        string failBody = result.IsStore
+            ? T("暂时无法从 Microsoft Store 查询更新状态（测试包或离线环境也会出现此情况）。你仍可手动打开商店页面查看。",
+                "Could not query Microsoft Store updates right now (this can also happen in local test builds or offline). You can still open the Store page manually.")
+            : F("暂时无法连接到 GitHub 检查更新：{0}\n你仍可手动打开发布页查看。",
+                "Could not reach GitHub to check for updates: {0}\nYou can still open the release page manually.", result.Error);
+        string? failChoice = PromptDialog.ShowPrompt(this, title,
+            T("无法完成更新检查", "Could not check for updates"),
+            failBody,
+            new PromptAction("open", result.IsStore ? T("打开商店页面", "Open Store page") : T("打开发布页", "Open release page"), ButtonTone.Primary, IsDefault: true),
+            new PromptAction("close", T("关闭", "Close"), ButtonTone.Secondary, IsCancel: true));
+        if (failChoice == "open")
+        {
+            AppFeedbackService.OpenUrlWithFallback(
+                result.IsStore ? AppFeedbackService.StoreProductUri : AppFeedbackService.GitHubLatestWebUri,
+                result.IsStore ? AppFeedbackService.StoreWebUri : AppFeedbackService.GitHubLatestWebUri);
+        }
+    }
+
+    private void TryShowReviewPrompt()
+    {
+        if (_preview || _closing || _reviewPromptShownThisSession || !Visible || WindowState == FormWindowState.Minimized) return;
+        if (!AppFeedbackService.ShouldPromptForReview(_settings, DateTime.UtcNow)) return;
+        _reviewPromptShownThisSession = true;
+        string? choice = PromptDialog.ShowPrompt(this,
+            T("应用评价", "Rate A2DP Sink Router"),
+            T("使用体验还满意吗？", "Enjoying A2DP Sink Router?"),
+            T("如果这款工具帮你顺利把手机音频低延迟转发到了目标设备，欢迎去 Microsoft Store 留个评分支持一下。",
+              "If this app helps route your phone audio smoothly, a quick rating on Microsoft Store really helps."),
+            new PromptAction("rate", T("去商店评分", "Rate now"), ButtonTone.Primary, IsDefault: true),
+            new PromptAction("later", T("稍后提醒", "Remind me later"), ButtonTone.Secondary, IsCancel: true),
+            new PromptAction("never", T("不再提醒", "Don't ask again"), ButtonTone.Quiet));
+        if (choice == "rate")
+        {
+            _settings.ReviewPromptState = "rated";
+            SaveSelections();
+            _ = OpenRatingAsync();
+        }
+        else if (choice == "later")
+        {
+            _settings.ReviewPromptSnoozeUntilUtc = DateTime.UtcNow.Add(AppFeedbackService.ReviewSnoozeDuration);
+            SaveSelections();
+        }
+        else if (choice == "never")
+        {
+            _settings.ReviewPromptState = "dismissed";
+            SaveSelections();
+        }
+    }
+
+    private async Task OpenRatingAsync()
+    {
+        if (_preview || _closing) return;
+        Log(T("正在打开 Microsoft Store 评分窗口…", "Opening Microsoft Store rating prompt…"));
+        bool opened = await AppFeedbackService.RequestRateAndReviewAsync(IsHandleCreated ? Handle : 0);
+        if (opened && _settings.ReviewPromptState == "pending")
+        {
+            _settings.ReviewPromptState = "rated";
+            SaveSelections();
+        }
     }
     private void Log(string message)
     {
@@ -543,7 +862,7 @@ internal sealed partial class MainForm : Form
         SaveSelections();
         try
         {
-            foreach (var cleanup in new Func<Task>[] { () => _operation, () => _endpointMonitor, StopRouteAsync, () => _bluetooth.DisposeAsync().AsTask() })
+            foreach (var cleanup in new Func<Task>[] { () => _operation, () => _endpointMonitor, () => _updateCheck, () => StopRouteAsync(), () => _bluetooth.DisposeAsync().AsTask() })
                 try { await cleanup(); }
                 catch (Exception ex) { Log(T("退出清理：", "Shutdown cleanup: ") + Engine(ex.Message)); }
         }

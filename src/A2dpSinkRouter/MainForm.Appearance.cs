@@ -23,13 +23,20 @@ internal sealed partial class MainForm
             UpdateConnectionState(); UpdateStatus();
             if (_preview && IsHandleCreated) PopulatePreview();
             if (IsHandleCreated) ApplyCaptionTheme();
+            ApplyScrollbarTheme();
         }
         finally { ResumeLayout(true); Invalidate(true); }
     }
 
     protected override void OnHandleCreated(EventArgs e)
     {
-        base.OnHandleCreated(e); ApplyCaptionTheme();
+        base.OnHandleCreated(e); ApplyCaptionTheme(); ApplyScrollbarTheme();
+    }
+    private void ApplyScrollbarTheme()
+    {
+        string theme = Theme.Dark ? "DarkMode_Explorer" : "Explorer";
+        if (_viewport.IsHandleCreated) SetWindowTheme(_viewport.Handle, theme, null);
+        if (_log.IsHandleCreated) SetWindowTheme(_log.Handle, theme, null);
     }
     private void ApplyCaptionTheme()
     {
@@ -40,4 +47,6 @@ internal sealed partial class MainForm
     }
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+    private static extern int SetWindowTheme(IntPtr window, string? subAppName, string? subIdList);
 }

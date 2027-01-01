@@ -1,5 +1,18 @@
 # Changelog
 
+## Microsoft Store 1.4.7.0
+
+- Build from source 0.4.7, including multi-attempt Bluetooth connection recovery, the unified connect-and-route button, and update/rating prompts.
+- Add full MSIX icon asset variants (`Square44x44Logo` unplated and light-unplated target sizes, safe-zone `Square150x150Logo`/`Square71x71Logo`, and `resources.pri` indexing) so Start menu tiles and app-list icons render cleanly without unwanted backing plates or oversized crops.
+- Set both application and package versions to 1.4.7.0 while preserving the existing Store identity and package data location.
+
+## 0.4.7
+
+- Expand Bluetooth connection retry handling to up to four attempts with a 12 s per-attempt timeout, escalating cooldowns, broader transient error recovery (including single-attempt timeouts), live attempt progress in the UI, and immediate cancellation.
+- Merge connecting and starting audio routing into a single primary toggle button in the footer (`Connect & route` / `Start routing` ↔ `Cancel` / `Stop routing`), while keeping manual connect/reconnect, disconnect, and device selector overrides available.
+- Add optional update checks (Microsoft Store API for Store builds, GitHub Releases API for portable builds, toggleable in Preferences and accessible from the new Help menu) and a gentle, dismissible Microsoft Store rating prompt after repeated successful use.
+- Update the privacy policy to document optional update checks and local prompt preferences.
+
 ## Microsoft Store 1.4.6.0
 
 - Build from source 0.4.6, including the pause handling, live-status, resize, selector and logging improvements.

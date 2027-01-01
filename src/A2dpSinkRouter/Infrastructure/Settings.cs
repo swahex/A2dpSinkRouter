@@ -23,6 +23,13 @@ internal sealed class Settings
     public string Appearance { get; set; } = "light";
     public bool CloseToTray { get; set; } = true;
     public bool LogWordWrap { get; set; } = true;
+    public bool CheckUpdatesOnStart { get; set; } = true;
+    public string? IgnoredUpdateVersion { get; set; }
+    public DateTime? LastUpdateCheckUtc { get; set; }
+    public DateTime? FirstSeenUtc { get; set; }
+    public int SuccessfulRouteCount { get; set; }
+    public string ReviewPromptState { get; set; } = "pending";
+    public DateTime? ReviewPromptSnoozeUntilUtc { get; set; }
     public Dictionary<string, SavedRoute> Routes { get; set; } = new();
     public static string DirectoryPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "A2dpSinkRouter");
     public static Settings Load()
@@ -32,9 +39,11 @@ internal sealed class Settings
         var settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(path)) ?? new();
         settings.BufferMs = Math.Clamp(settings.BufferMs, 5, 100);
         settings.Volume = Math.Clamp(settings.Volume, 0, 100);
+        settings.SuccessfulRouteCount = Math.Max(0, settings.SuccessfulRouteCount);
         settings.Routes ??= new();
         if (settings.Language is not ("zh-CN" or "en-US")) settings.Language = "zh-CN";
         if (settings.Appearance is not ("light" or "dark")) settings.Appearance = "light";
+        if (settings.ReviewPromptState is not ("pending" or "rated" or "dismissed")) settings.ReviewPromptState = "pending";
         return settings;
     }
     public void Save()

@@ -23,8 +23,10 @@ internal sealed partial class MainForm
         SetPage(false); Size = new(480, 560); Application.DoEvents(); LayoutCards();
         Require(Width == 480 && _twoColumns == false && _cards.All(c => c.Width <= S(520)) && !_viewport.HorizontalScroll.Visible,
             "Single-column mode supports a 480-wide window without horizontal scrolling");
-        Require(!_footerHint.Bounds.IntersectsWith(_start.Bounds) && !_footerHint.Bounds.IntersectsWith(_stop.Bounds),
-            "Narrow footer stacks its hint above the routing buttons");
+        Require(!_footerHint.Bounds.IntersectsWith(_action.Bounds),
+            "Narrow footer stacks its hint above the routing action button");
+        Require(_helpMenu.Bounds.Right <= _topBar.Items[^1].Bounds.Left,
+            "Top bar menus fit beside the status badge at 480 px width");
         _viewport.ScrollToY(0);
         int selected = _phones.SelectedIndex;
         SendUiMessage(_phones.Handle, 0x020A, (nint)(-120 << 16), 0);

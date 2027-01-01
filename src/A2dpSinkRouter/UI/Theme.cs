@@ -43,6 +43,53 @@ internal static class Theme
     }
 }
 
+internal sealed class ThemedCheckBox : CheckBox
+{
+    public ThemedCheckBox()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        AutoSize = true;
+        Cursor = Cursors.Hand;
+    }
+    public override Size GetPreferredSize(Size proposedSize)
+    {
+        int box = (int)Math.Round(15 * DeviceDpi / 96f);
+        int gap = (int)Math.Round(8 * DeviceDpi / 96f);
+        var textSize = TextRenderer.MeasureText(Text, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        return new Size(box + gap + textSize.Width + 4, Math.Max(box + 4, textSize.Height + 4));
+    }
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+    protected override void OnCheckedChanged(EventArgs e) { Invalidate(); base.OnCheckedChanged(e); }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Parent?.BackColor ?? Theme.Surface);
+        int box = (int)Math.Round(14 * DeviceDpi / 96f);
+        int gap = (int)Math.Round(8 * DeviceDpi / 96f);
+        int y = (Height - box) / 2;
+        var boxRect = new Rectangle(1, y, box, box);
+        Color ink = Enabled ? Theme.Ink : Theme.Faded;
+        Color border = Enabled ? Theme.FieldBorder : Theme.Border;
+        using (var bg = new SolidBrush(Theme.Surface)) g.FillRectangle(bg, boxRect);
+        using (var pen = new Pen(border, 1f)) g.DrawRectangle(pen, boxRect);
+        if (Checked)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using var checkPen = new Pen(ink, Math.Max(1.6f, 1.8f * DeviceDpi / 96f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            g.DrawLines(checkPen, new PointF[]
+            {
+                new(boxRect.X + box * 0.22f, boxRect.Y + box * 0.52f),
+                new(boxRect.X + box * 0.44f, boxRect.Y + box * 0.74f),
+                new(boxRect.X + box * 0.80f, boxRect.Y + box * 0.28f)
+            });
+        }
+        var textRect = new Rectangle(boxRect.Right + gap, 0, Math.Max(0, Width - boxRect.Right - gap), Height);
+        TextRenderer.DrawText(g, Text, Font, textRect, ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        if (Focused && ShowFocusCues)
+            ControlPaint.DrawFocusRectangle(g, new Rectangle(boxRect.Right + gap - 2, 1, Math.Max(4, Width - boxRect.Right - gap), Height - 2), ink, Theme.Surface);
+    }
+}
+
 internal sealed class SharpPictureBox : PictureBox
 {
     protected override void OnPaint(PaintEventArgs e)
@@ -121,9 +168,9 @@ internal sealed class AppButton : Button
         Color ink = Tone == ButtonTone.Primary ? Theme.Background : Tone == ButtonTone.Danger ? Theme.Red : Theme.Ink;
         if (!Enabled) { fill = Theme.Hover; ink = Theme.Muted; }
         using var brush = new SolidBrush(fill); e.Graphics.FillRectangle(brush, ClientRectangle);
-        if (Tone == ButtonTone.Secondary)
+        if (Tone is ButtonTone.Secondary or ButtonTone.Danger)
         {
-            using var pen = new Pen(Theme.Border); e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            using var pen = new Pen(Tone == ButtonTone.Danger ? Theme.Red : Theme.Border); e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
         }
         if (Focused && ShowFocusCues)
         {

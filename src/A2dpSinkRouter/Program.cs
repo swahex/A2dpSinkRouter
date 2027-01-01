@@ -48,17 +48,29 @@ internal static class Program
             string language = args.Length > 2 ? args[2] : "zh-CN";
             int width = args.Length > 3 ? int.Parse(args[3]) : 1024;
             int height = args.Length > 4 ? int.Parse(args[4]) : 720;
+            string? titleOverride = null;
+            Size? canvasSize = null;
+            for (int i = 5; i < args.Length; i++)
+            {
+                if (args[i] == "--title" && i + 1 < args.Length) { titleOverride = args[++i]; }
+                else if (args[i] == "--canvas" && i + 2 < args.Length)
+                {
+                    canvasSize = new Size(int.Parse(args[++i]), int.Parse(args[++i]));
+                }
+            }
             using var preview = new MainForm(true, language) { ShowInTaskbar = false, Opacity = 0, StartPosition = FormStartPosition.Manual, Location = new(-20000, -20000), Size = new(width, height) };
             try
             {
                 preview.Show(); Application.DoEvents();
+                if (!string.IsNullOrWhiteSpace(titleOverride)) preview.SetPreviewTitle(titleOverride);
                 if (args.Contains("--dark")) preview.ChangeAppearance(true);
                 if (args.Contains("--switch-theme")) { preview.ChangeAppearance(!UI.Theme.Dark); preview.ChangeAppearance(!UI.Theme.Dark); }
                 if (args.Contains("--switch-language")) preview.SwitchPreviewLanguage(language == "en-US" ? "zh-CN" : "en-US");
+                if (args.Contains("--live")) preview.ApplyLivePreviewState();
                 if (args.Contains("--lock-selectors")) preview.LockSelectorsForPreview();
                 if (args.Contains("--resize-check")) preview.CheckPreviewResize(Path.GetFullPath(args[1]) + ".resize.json");
                 if (args.Contains("--interaction-check")) preview.CheckPreviewInteraction(Path.GetFullPath(args[1]) + ".interaction.json");
-                preview.RenderPreview(Path.GetFullPath(args[1]), args.Contains("--logs"), args.Contains("--bottom"));
+                preview.RenderPreview(Path.GetFullPath(args[1]), args.Contains("--logs"), args.Contains("--bottom"), canvasSize);
             }
             finally { preview.DisposePreview(); }
         }

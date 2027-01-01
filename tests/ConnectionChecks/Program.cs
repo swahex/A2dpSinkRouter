@@ -11,18 +11,21 @@ try
 {
     var unknownSessions = new List<FakeSession>();
     var retryMessages = new List<string>();
+    var reportedAttempts = new List<(string Id, int Attempt, int Max)>();
     await using var unknownRecovery = new ConnectionController(_ =>
     {
         var s = new FakeSession { Failure = unknownSessions.Count == 0
             ? new PlaybackOpenException("UnknownFailure", null, "未连接") : null };
         unknownSessions.Add(s); return s;
-    });
+    }, retryCooldowns: [TimeSpan.FromMilliseconds(20)]);
     unknownRecovery.Diagnostic += retryMessages.Add;
+    unknownRecovery.AttemptChanged += (id, a, m) => reportedAttempts.Add((id, a, m));
     await unknownRecovery.ConnectAsync("phone", CancellationToken.None);
     Require(unknownSessions.Count == 2 && unknownSessions[0].DisposeCount == 1 &&
-        unknownRecovery.State("phone") == "已连接" && retryMessages.Count == 1 && retryMessages[0].Contains("ExtendedError=<none>"),
-        "UnknownFailure did not recover with a fresh session or lost native diagnostics");
-    Console.WriteLine("PASS UnknownFailure with no extended error retries with a fresh session and diagnostics");
+        unknownRecovery.State("phone") == "已连接" && retryMessages.Count == 1 && retryMessages[0].Contains("ExtendedError=<none>") &&
+        reportedAttempts.SequenceEqual([("phone", 1, 4), ("phone", 2, 4)]),
+        "UnknownFailure did not recover with a fresh session or lost native diagnostics/attempt progress");
+    Console.WriteLine("PASS UnknownFailure with no extended error retries with a fresh session, diagnostics and attempt progress");
 
     int unknownAttempts = 0;
     var persistentUnknown = new PlaybackOpenException("UnknownFailure", null, "未连接");
@@ -31,17 +34,46 @@ try
     {
         unknownAttempts++;
         var s = new FakeSession { Failure = persistentUnknown }; exhaustedSessions.Add(s); return s;
-    });
+    }, retryCooldowns: [TimeSpan.FromMilliseconds(15), TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(25)]);
     try { await exhausted.ConnectAsync("phone", CancellationToken.None); throw new Exception("Expected persistent UnknownFailure"); }
     catch (PlaybackOpenException ex) { Require(ReferenceEquals(ex, persistentUnknown), "Final failure was replaced"); }
-    Require(unknownAttempts == 3 && exhaustedSessions.All(s => s.DisposeCount == 1) && exhausted.State("phone") == "未连接",
+    Require(unknownAttempts == 4 && exhaustedSessions.All(s => s.DisposeCount == 1) && exhausted.State("phone") == "未连接",
         "Persistent UnknownFailure retries were unbounded or retained a session");
-    Console.WriteLine("PASS persistent UnknownFailure stops after three attempts and releases all sessions");
+    Console.WriteLine("PASS persistent UnknownFailure stops after four attempts and releases all sessions");
+
+    var timeoutSessions = new List<FakeSession>();
+    var timeoutDelays = new List<double>();
+    long lastTimeoutDispose = 0;
+    await using var timeoutRecovery = new ConnectionController(_ =>
+    {
+        if (timeoutSessions.Count > 0) timeoutDelays.Add(System.Diagnostics.Stopwatch.GetElapsedTime(lastTimeoutDispose).TotalMilliseconds);
+        var s = new FakeSession
+        {
+            Failure = timeoutSessions.Count < 2 ? new PlaybackOpenException("RequestTimedOut", null, "未连接") : null,
+            OnDispose = () => lastTimeoutDispose = System.Diagnostics.Stopwatch.GetTimestamp()
+        };
+        timeoutSessions.Add(s); return s;
+    }, retryCooldowns: [TimeSpan.FromMilliseconds(40), TimeSpan.FromMilliseconds(110), TimeSpan.FromMilliseconds(180)]);
+    await timeoutRecovery.ConnectAsync("phone", CancellationToken.None);
+    Require(timeoutSessions.Count == 3 && timeoutRecovery.State("phone") == "已连接" &&
+        timeoutDelays.Count == 2 && timeoutDelays[1] > timeoutDelays[0],
+        $"RequestTimedOut did not recover with escalating cooldowns ({string.Join(',', timeoutDelays)})");
+    Console.WriteLine("PASS RequestTimedOut retries with escalating cooldowns");
+
+    var comAttempts = 0;
+    var transientCom = new System.Runtime.InteropServices.COMException("gen failure", unchecked((int)0x8007001F));
+    await using var comRecovery = new ConnectionController(_ =>
+    {
+        comAttempts++;
+        return comAttempts == 1 ? new FakeSession { Failure = transientCom } : new FakeSession();
+    }, retryCooldowns: [TimeSpan.FromMilliseconds(20)]);
+    await comRecovery.ConnectAsync("phone", CancellationToken.None);
+    Require(comAttempts == 2 && comRecovery.State("phone") == "已连接", "Transient COMException did not recover");
+    Console.WriteLine("PASS transient COMException recovers cleanly");
 
     foreach (var failure in new[]
     {
         new PlaybackOpenException("DeniedBySystem", null, "未连接"),
-        new PlaybackOpenException("RequestTimedOut", null, "未连接"),
         new PlaybackOpenException("UnknownFailure", new System.Runtime.InteropServices.COMException("access denied", unchecked((int)0x80070005)), "未连接")
     })
     {
@@ -49,13 +81,13 @@ try
         await using var rejected = new ConnectionController(_ => { attempts++; return new FakeSession { Failure = failure }; });
         try { await rejected.ConnectAsync("phone", CancellationToken.None); throw new Exception("Expected rejected open"); }
         catch (PlaybackOpenException ex) { Require(ReferenceEquals(ex, failure), "Original error was replaced"); }
-        Require(attempts == 1 && !failure.CanRetry, "Permanent failure or timeout was retried");
+        Require(attempts == 1 && !failure.CanRetry, "Permanent failure was retried");
     }
     var busyNative = new System.Runtime.InteropServices.COMException("busy", unchecked((int)0x800700AA));
     var busyOpen = new PlaybackOpenException("UnknownFailure", busyNative, "未连接");
     Require(busyOpen.CanRetry && busyOpen.HResult == busyNative.HResult && ReferenceEquals(busyOpen.InnerException, busyNative),
         "Retryable native error lost its HRESULT or inner exception");
-    Console.WriteLine("PASS denial and timeout are not retried; native HRESULT and inner exception are preserved");
+    Console.WriteLine("PASS access denial is not retried; native HRESULT and inner exception are preserved");
 
     using var unknownCancel = new CancellationTokenSource();
     int cancelAttempts = 0;
@@ -111,10 +143,10 @@ try
     {
         var closed = new FakeSession { FinishClosed = true };
         closedSessions.Add(closed); return closed;
-    });
+    }, retryCooldowns: [TimeSpan.FromMilliseconds(15)]);
     try { await closedController.ConnectAsync("phone", CancellationToken.None); throw new Exception("Expected closed-at-open failure"); }
     catch (IOException) { }
-    Require(closedSessions.Count == 3 && closedSessions.All(s => s.DisposeCount == 1) &&
+    Require(closedSessions.Count == 4 && closedSessions.All(s => s.DisposeCount == 1) &&
         closedController.State("phone") == "未连接",
         "Closed-at-open retries were unbounded or leaked a session");
     Console.WriteLine("PASS failed open and closure racing with open completion");
@@ -204,8 +236,8 @@ try
     Require(recoveringSessions.Count == 2 && recoveringSessions[0].DisposeCount == 1 &&
         !recoveringSessions[1].Disposed && recovering.State("phone") == "已连接",
         "Success-then-closed race did not recover with a fresh owned session");
-    Require(recoveryStates.SequenceEqual(new[] { "正在连接…", "已连接" }) && recoveryStates.Count == recoveryBefore,
-        "Retry or retired callback published a false disconnected state");
+    Require(recoveryStates.SequenceEqual(new[] { "正在连接…", "正在连接（第 2/4 次）…", "已连接" }) && recoveryStates.Count == recoveryBefore,
+        $"Retry or retired callback published unexpected states: {string.Join(", ", recoveryStates)}");
     Console.WriteLine("PASS success-then-closed retry waits for release and ignores retired callbacks");
 
     await recovering.DisconnectAsync("phone");

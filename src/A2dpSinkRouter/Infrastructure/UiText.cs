@@ -14,11 +14,20 @@ internal static class UiText
     public static string T(string chinese, string english) => English ? english : chinese;
     public static string F(string chinese, string english, params object?[] values) =>
         string.Format(English ? CultureInfo.GetCultureInfo("en-US") : CultureInfo.GetCultureInfo("zh-CN"), T(chinese, english), values);
-    public static string Connection(string value) => !English ? value : value switch
+    public static string Connection(string value)
     {
-        "已连接" => "Connected", "未连接" => "Disconnected", "等待连接" => "Waiting for connection",
-        "正在连接…" => "Connecting…", "连接已关闭" => "Connection closed", _ => Engine(value)
-    };
+        if (!English) return value;
+        if (value.StartsWith("正在连接（第 ", StringComparison.Ordinal) && value.EndsWith(" 次）…", StringComparison.Ordinal))
+        {
+            string progress = value["正在连接（第 ".Length..^" 次）…".Length];
+            return $"Connecting ({progress})…";
+        }
+        return value switch
+        {
+            "已连接" => "Connected", "未连接" => "Disconnected", "等待连接" => "Waiting for connection",
+            "正在连接…" => "Connecting…", "连接已关闭" => "Connection closed", _ => Engine(value)
+        };
+    }
     public static string Engine(string value)
     {
         if (!English) return value;
@@ -29,6 +38,7 @@ internal static class UiText
     private static readonly KeyValuePair<string, string>[] EngineTerms =
     [
         new("蓝牙重试 ", "Bluetooth retry "),
+        new("蓝牙连接在打开完成前已关闭，准备重新尝试。", "The Bluetooth connection closed before opening completed; retrying."),
         new("蓝牙连接在打开完成前已关闭，请重新连接。", "The Bluetooth connection closed before opening completed. Reconnect the phone."),
         new("不支持此端点的采样率、声道布局或位深。", "Unsupported sample rate, channel layout, or bit depth."),
         new("设备不支持当前采样率的独占输出格式，请关闭独占选项后重试。", "Exclusive output is unavailable at this sample rate. Try shared output."),
